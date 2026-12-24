@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../company/domain/company_model.dart';
 import '../domain/user_model.dart';
 
 class DisabledAccountException implements Exception {
@@ -173,6 +174,57 @@ class AuthRepository {
     await _auth.signOut();
   }
 
+  /// Updates the user's display name in Firestore and best-effort in Firebase Auth.
+  Future<void> updateUserName({
+    required String uid,
+    required String name,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException(AppConstants.msgRequiredField);
+    }
+
+    await _firestore
+        .collection(AppConstants.colUsers)
+        .doc(uid)
+        .update({'name': trimmed});
+
+    final currentUser = _auth.currentUser;
+    if (currentUser != null && currentUser.uid == uid) {
+      try {
+        await currentUser.updateDisplayName(trimmed);
+      } catch (_) {}
+    }
+  }
+
+  /// Sends a password reset email via Firebase Auth.
+  Future<void> sendPasswordResetEmail(String email) async {
+    final trimmed = email.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException(AppConstants.msgRequiredField);
+    }
+
+    try {
+      await _auth.sendPasswordResetEmail(email: trimmed);
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'too-many-requests') {
+        throw const FormatException('تم إرسال عدة طلبات مؤخراً، يرجى المحاولة لاحقاً');
+      }
+      throw FormatException(e.message ?? AppConstants.msgGenericError);
+    }
+  }
+
+  /// Fetches company details for the given company ID.
+  Future<Company?> fetchCompany(String companyId) async {
+    if (companyId.isEmpty) return null;
+    final doc = await _firestore
+        .collection(AppConstants.colCompanies)
+        .doc(companyId)
+        .get();
+    if (!doc.exists) return null;
+    return Company.fromFirestore(doc);
+  }
+
   /// Admin creates a new Sales employee account.
   ///
   /// Uses a temporary secondary [FirebaseApp] to avoid logging out the current Admin!
@@ -271,4 +323,12 @@ final adminSalesListProvider = StreamProvider.autoDispose<List<AppUser>>((ref) {
 
   final authRepo = ref.watch(authRepositoryProvider);
   return authRepo.watchSalesEmployees(profile.companyId);
+});
+
+/// Fetches the current authenticated user's company details
+final currentCompanyProvider = FutureProvider.autoDispose<Company?>((ref) async {
+  final profile = ref.watch(currentUserProfileProvider).value;
+  if (profile == null || profile.companyId.isEmpty) return null;
+
+  return ref.watch(authRepositoryProvider).fetchCompany(profile.companyId);
 });

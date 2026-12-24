@@ -12,6 +12,7 @@ import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
 import '../../properties/data/property_repository.dart';
 import '../../properties/presentation/properties_screen.dart';
+import '../../profile/presentation/profile_screen.dart';
 import '../../sales/presentation/admin_sales_screen.dart';
 import 'fresh_leads_screen.dart';
 
@@ -35,6 +36,12 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _openProfile() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const ProfileScreen()),
+    );
   }
 
   Future<void> _logout() async {
@@ -90,18 +97,22 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
               const Text('لوحة إدارة الشركة'),
               if (currentAdmin != null && !context.isMobile) ...[
                 const SizedBox(width: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primaryLight.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    currentAdmin.name.isNotEmpty ? currentAdmin.name : currentAdmin.email,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.primaryColor,
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _openProfile,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primaryLight.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      currentAdmin.name.isNotEmpty ? currentAdmin.name : currentAdmin.email,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.primaryColor,
+                      ),
                     ),
                   ),
                 ),
@@ -109,6 +120,18 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
             ],
           ),
           actions: [
+            if (context.isMobile)
+              IconButton(
+                icon: const Icon(Icons.account_circle_outlined),
+                tooltip: 'حسابي',
+                onPressed: _openProfile,
+              )
+            else
+              TextButton.icon(
+                icon: const Icon(Icons.account_circle_outlined, size: 20),
+                label: const Text('حسابي'),
+                onPressed: _openProfile,
+              ),
             IconButton(
               icon: const Icon(Icons.logout),
               tooltip: 'تسجيل الخروج',

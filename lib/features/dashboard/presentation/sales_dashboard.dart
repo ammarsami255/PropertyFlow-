@@ -10,6 +10,7 @@ import '../../customers/data/customer_repository.dart';
 import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
+import '../../profile/presentation/profile_screen.dart';
 
 class SalesDashboard extends ConsumerStatefulWidget {
   const SalesDashboard({super.key});
@@ -26,6 +27,12 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _openProfile() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const ProfileScreen()),
+    );
   }
 
   Future<void> _logout() async {
@@ -90,18 +97,22 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
               const Text('لوحة تحكم المبيعات'),
               if (currentUser != null && !context.isMobile) ...[
                 const SizedBox(width: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primaryLight.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    currentUser.name,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.primaryColor,
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _openProfile,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primaryLight.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      currentUser.name,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.primaryColor,
+                      ),
                     ),
                   ),
                 ),
@@ -109,6 +120,18 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
             ],
           ),
           actions: [
+            if (context.isMobile)
+              IconButton(
+                icon: const Icon(Icons.account_circle_outlined),
+                tooltip: 'حسابي',
+                onPressed: _openProfile,
+              )
+            else
+              TextButton.icon(
+                icon: const Icon(Icons.account_circle_outlined, size: 20),
+                label: const Text('حسابي'),
+                onPressed: _openProfile,
+              ),
             IconButton(
               icon: const Icon(Icons.logout),
               tooltip: 'تسجيل الخروج',
