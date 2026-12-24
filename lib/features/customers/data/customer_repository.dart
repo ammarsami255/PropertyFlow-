@@ -979,6 +979,12 @@ class CustomerRepository {
   // Activity Timeline (Manual Entry)
   // ---------------------------------------------------------------------------
 
+  static const List<String> _allowedLoggableActivityTypes = [
+    ...AppConstants.manualActivityTypes,
+    AppConstants.activityCallAttempt,
+    AppConstants.activityWhatsappAttempt,
+  ];
+
   Future<void> addManualActivity({
     required Customer customer,
     required String type,
@@ -987,7 +993,7 @@ class CustomerRepository {
     required String actorName,
   }) async {
     _validateActor(actorId: actorId, actorName: actorName);
-    if (!AppConstants.manualActivityTypes.contains(type)) {
+    if (!_allowedLoggableActivityTypes.contains(type)) {
       throw const FormatException(AppConstants.msgInvalidActivityType);
     }
     final cleanSummary = summary.trim();

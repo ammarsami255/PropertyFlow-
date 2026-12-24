@@ -10,6 +10,7 @@ import '../../customers/data/customer_repository.dart';
 import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
+import '../../customers/presentation/widgets/customer_contact_actions.dart';
 import '../../profile/presentation/profile_screen.dart';
 
 class SalesDashboard extends ConsumerStatefulWidget {
@@ -534,7 +535,13 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                           separatorBuilder: (_, __) => const SizedBox(height: 12),
                           itemBuilder: (context, index) {
                             final customer = filtered[index];
-                            return _buildCustomerCard(context, customer, now);
+                            return _buildCustomerCard(
+                              context,
+                              customer,
+                              now,
+                              canLogActivity:
+                                  currentUser != null && currentUser.isActive,
+                            );
                           },
                         ),
                     ],
@@ -808,7 +815,12 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
     );
   }
 
-  Widget _buildCustomerCard(BuildContext context, Customer customer, DateTime now) {
+  Widget _buildCustomerCard(
+    BuildContext context,
+    Customer customer,
+    DateTime now, {
+    required bool canLogActivity,
+  }) {
     final currencyFormatter = NumberFormat('#,###');
 
     return Card(
@@ -824,8 +836,18 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: context.isMobile
-              ? _buildMobileCustomerItem(customer, currencyFormatter, now)
-              : _buildDesktopCustomerItem(customer, currencyFormatter, now),
+              ? _buildMobileCustomerItem(
+                  customer,
+                  currencyFormatter,
+                  now,
+                  canLogActivity: canLogActivity,
+                )
+              : _buildDesktopCustomerItem(
+                  customer,
+                  currencyFormatter,
+                  now,
+                  canLogActivity: canLogActivity,
+                ),
         ),
       ),
     );
@@ -834,8 +856,9 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
   Widget _buildMobileCustomerItem(
     Customer customer,
     NumberFormat currencyFormatter,
-    DateTime now,
-  ) {
+    DateTime now, {
+    required bool canLogActivity,
+  }) {
     final badges = _buildP1Badges(customer, now);
 
     return Column(
@@ -908,6 +931,12 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
           const SizedBox(height: 8),
           badges,
         ],
+        const SizedBox(height: 6),
+        CustomerContactActions(
+          customer: customer,
+          compact: true,
+          canLogActivity: canLogActivity,
+        ),
         const SizedBox(height: 8),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -944,8 +973,9 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
   Widget _buildDesktopCustomerItem(
     Customer customer,
     NumberFormat currencyFormatter,
-    DateTime now,
-  ) {
+    DateTime now, {
+    required bool canLogActivity,
+  }) {
     final badges = _buildP1Badges(customer, now);
 
     return Column(
@@ -1042,7 +1072,13 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 4),
+            CustomerContactActions(
+              customer: customer,
+              compact: true,
+              canLogActivity: canLogActivity,
+            ),
+            const SizedBox(width: 4),
             const Icon(Icons.chevron_left, color: Colors.grey),
           ],
         ),

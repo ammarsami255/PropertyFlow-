@@ -332,13 +332,15 @@ service cloud.firestore {
               || (request.resource.data.newValue is string && request.resource.data.newValue.size() <= 200))
           && (
             (isAdmin() && request.resource.data.type in [
-              'created', 'note', 'call', 'whatsapp', 'site_visit', 'meeting',
+              'created', 'note', 'call', 'call_attempt', 'whatsapp',
+              'whatsapp_attempt', 'site_visit', 'meeting',
               'status_change', 'price_change', 'follow_up_scheduled',
               'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated',
               'reassigned'
             ]) ||
             (request.resource.data.type in [
-              'created', 'note', 'call', 'whatsapp', 'site_visit', 'meeting',
+              'created', 'note', 'call', 'call_attempt', 'whatsapp',
+              'whatsapp_attempt', 'site_visit', 'meeting',
               'status_change', 'price_change', 'follow_up_scheduled',
               'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated'
             ])

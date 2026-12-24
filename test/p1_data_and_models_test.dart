@@ -27,7 +27,7 @@ void main() {
     });
 
     test('All activity types & manual subset are configured properly', () {
-      expect(AppConstants.allActivityTypes.length, 13);
+      expect(AppConstants.allActivityTypes.length, 15);
       expect(AppConstants.manualActivityTypes.length, 5);
       for (final manual in AppConstants.manualActivityTypes) {
         expect(AppConstants.allActivityTypes, contains(manual));

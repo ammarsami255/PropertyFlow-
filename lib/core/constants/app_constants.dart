@@ -146,7 +146,9 @@ class AppConstants {
   static const String activityCreated = 'created';
   static const String activityNote = 'note';
   static const String activityCall = 'call';
+  static const String activityCallAttempt = 'call_attempt';
   static const String activityWhatsapp = 'whatsapp';
+  static const String activityWhatsappAttempt = 'whatsapp_attempt';
   static const String activitySiteVisit = 'site_visit';
   static const String activityMeeting = 'meeting';
   static const String activityStatusChange = 'status_change';
@@ -161,7 +163,9 @@ class AppConstants {
     activityCreated,
     activityNote,
     activityCall,
+    activityCallAttempt,
     activityWhatsapp,
+    activityWhatsappAttempt,
     activitySiteVisit,
     activityMeeting,
     activityStatusChange,
@@ -189,8 +193,12 @@ class AppConstants {
         return 'ملاحظة';
       case activityCall:
         return 'مكالمة';
+      case activityCallAttempt:
+        return 'محاولة اتصال';
       case activityWhatsapp:
         return 'رسالة واتساب';
+      case activityWhatsappAttempt:
+        return 'محاولة واتساب';
       case activitySiteVisit:
         return 'معاينة موقع';
       case activityMeeting:
@@ -222,8 +230,12 @@ class AppConstants {
         return Colors.blueGrey;
       case activityCall:
         return Colors.blue;
+      case activityCallAttempt:
+        return Colors.blueGrey;
       case activityWhatsapp:
         return Colors.green;
+      case activityWhatsappAttempt:
+        return Colors.teal;
       case activitySiteVisit:
         return Colors.teal;
       case activityMeeting:
@@ -255,8 +267,12 @@ class AppConstants {
         return Icons.note_alt_outlined;
       case activityCall:
         return Icons.phone_outlined;
+      case activityCallAttempt:
+        return Icons.phone_missed_outlined;
       case activityWhatsapp:
         return Icons.chat_outlined;
+      case activityWhatsappAttempt:
+        return Icons.mark_chat_unread_outlined;
       case activitySiteVisit:
         return Icons.location_on_outlined;
       case activityMeeting:

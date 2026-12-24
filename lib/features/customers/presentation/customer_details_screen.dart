@@ -10,6 +10,7 @@ import '../../auth/data/auth_repository.dart';
 import '../data/customer_repository.dart';
 import '../domain/customer_model.dart';
 import 'widgets/activity_timeline_section.dart';
+import 'widgets/customer_contact_actions.dart';
 import 'widgets/follow_up_dialog.dart';
 import 'widgets/reassign_lead_dialog.dart';
 
@@ -678,6 +679,8 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                               Flexible(
                                                 child: Text(
                                                   liveCustomer.phone,
+                                                  textDirection:
+                                                      TextDirection.ltr,
                                                   style: TextStyle(
                                                     color: Colors.grey.shade800,
                                                     fontWeight: FontWeight.w600,
@@ -688,6 +691,12 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                                 ),
                                               ),
                                             ],
+                                          ),
+                                          const SizedBox(height: 10),
+                                          CustomerContactActions(
+                                            customer: liveCustomer,
+                                            compact: false,
+                                            canLogActivity: canEdit,
                                           ),
                                         ],
                                       ),

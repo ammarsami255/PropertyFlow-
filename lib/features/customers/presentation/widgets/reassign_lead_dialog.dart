@@ -373,6 +373,7 @@ class _ReassignLeadDialogState extends ConsumerState<ReassignLeadDialog> {
                               ),
                               Text(
                                 widget.customers.first.phone,
+                                textDirection: TextDirection.ltr,
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: AppTheme.textSecondary,

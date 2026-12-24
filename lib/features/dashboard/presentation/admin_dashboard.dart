@@ -11,6 +11,7 @@ import '../../customers/data/customer_repository.dart';
 import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
+import '../../customers/presentation/widgets/customer_contact_actions.dart';
 import '../../customers/presentation/widgets/reassign_lead_dialog.dart';
 import '../../profile/presentation/profile_screen.dart';
 import '../../properties/data/property_repository.dart';
@@ -1184,6 +1185,14 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
           const SizedBox(height: 8),
           badges,
         ],
+        if (!isSelectionMode) ...[
+          const SizedBox(height: 6),
+          CustomerContactActions(
+            customer: customer,
+            compact: true,
+            canLogActivity: canReassign,
+          ),
+        ],
         const SizedBox(height: 8),
         // Bottom line: Price, Quick Reassign, Date, and Chevron
         Row(
@@ -1278,6 +1287,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                   Text(
                     customer.phone,
                     textDirection: TextDirection.ltr,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
                   ),
                 ],
@@ -1359,6 +1370,14 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                 ),
               ),
             ),
+            if (!isSelectionMode) ...[
+              const SizedBox(width: 4),
+              CustomerContactActions(
+                customer: customer,
+                compact: true,
+                canLogActivity: canReassign,
+              ),
+            ],
             if (canReassign && !isSelectionMode) ...[
               const SizedBox(width: 4),
               IconButton(

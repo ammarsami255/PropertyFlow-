@@ -10,6 +10,7 @@ import '../../customers/data/customer_repository.dart';
 import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
+import '../../customers/presentation/widgets/customer_contact_actions.dart';
 import '../../customers/presentation/widgets/reassign_lead_dialog.dart';
 
 class FreshLeadsScreen extends ConsumerStatefulWidget {
@@ -619,6 +620,14 @@ class _FreshLeadsScreenState extends ConsumerState<FreshLeadsScreen> {
           const SizedBox(height: 8),
           badges,
         ],
+        if (!isSelectionMode) ...[
+          const SizedBox(height: 6),
+          CustomerContactActions(
+            customer: lead,
+            compact: true,
+            canLogActivity: canReassign,
+          ),
+        ],
         const SizedBox(height: 8),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -775,6 +784,14 @@ class _FreshLeadsScreenState extends ConsumerState<FreshLeadsScreen> {
                 ],
               ),
             ),
+            if (!isSelectionMode) ...[
+              const SizedBox(width: 4),
+              CustomerContactActions(
+                customer: lead,
+                compact: true,
+                canLogActivity: canReassign,
+              ),
+            ],
             if (canReassign && !isSelectionMode)
               IconButton(
                 icon: const Icon(Icons.swap_horiz, size: 20),
