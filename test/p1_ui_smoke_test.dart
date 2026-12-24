@@ -109,6 +109,9 @@ class _FakeCustomerRepository implements CustomerRepository {
   String? lastManualActivitySummary;
 
   Customer? lastUpdatedCustomer;
+  Customer? lastArchivedCustomer;
+  String? lastArchiveReason;
+  Customer? lastRestoredCustomer;
   String? lastAddedName;
   String? lastAddedLeadSource;
   String? lastAddedLeadSourceNote;
@@ -172,6 +175,36 @@ class _FakeCustomerRepository implements CustomerRepository {
     required String actorName,
   }) async {
     lastUpdatedCustomer = updated;
+  }
+
+  @override
+  Future<void> updateCustomerFull({
+    required Customer original,
+    required Customer updated,
+    required String actorId,
+    required String actorName,
+  }) async {
+    lastUpdatedCustomer = updated;
+  }
+
+  @override
+  Future<void> archiveCustomer({
+    required Customer customer,
+    required String actorId,
+    required String actorName,
+    String? reason,
+  }) async {
+    lastArchivedCustomer = customer;
+    lastArchiveReason = reason;
+  }
+
+  @override
+  Future<void> restoreCustomer({
+    required Customer customer,
+    required String actorId,
+    required String actorName,
+  }) async {
+    lastRestoredCustomer = customer;
   }
 
   @override
@@ -772,6 +805,9 @@ void main() {
             customerRepositoryProvider.overrideWithValue(fakeRepo),
             customerByIdProvider('c_det').overrideWith((ref) => ctrl.stream),
             customerActivitiesProvider('c_det').overrideWith((ref) => Stream.value(const [])),
+            projectsProvider.overrideWith((ref) => Stream.value(const <Project>[])),
+            sharedUnitsStreamProvider.overrideWith((ref) => Stream.value(const <SharedUnitModel>[])),
+            adminSalesListProvider.overrideWith((ref) => Stream.value(const <AppUser>[])),
           ],
           child: MaterialApp(home: CustomerDetailsScreen(customer: initial)),
         ),
@@ -800,11 +836,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('قادمة'), findsOneWidget);
 
-      // Enter edit mode, switch status to lost, verify lostReason required
-      await tester.tap(find.byIcon(Icons.edit_outlined));
+      // Open unified edit dialog via AppBar PopupMenuButton, switch status to lost, verify lostReason required
+      await tester.tap(find.byTooltip('خيارات العميل'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تعديل بيانات العميل'));
       await tester.pumpAndSettle();
 
-      final statusDropdown = find.byKey(const ValueKey('edit_status_fresh'));
+      final statusDropdown = find.byKey(const ValueKey('status_fresh'));
       await tester.ensureVisible(statusDropdown);
       await tester.tap(statusDropdown);
       await tester.pumpAndSettle();
@@ -839,7 +877,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byIcon(Icons.swap_horiz), findsNothing);
-      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
+      expect(find.byTooltip('خيارات العميل'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Permission denied state hides PII & edit controls (use UniqueKey for fresh scope)
@@ -864,7 +902,7 @@ void main() {
       expect(find.text('تم نقل العميل أو لم تعد تملك صلاحية الوصول إليه'), findsOneWidget);
       expect(find.text('سري للغاية'), findsNothing);
       expect(find.text('01099887766'), findsNothing);
-      expect(find.byIcon(Icons.edit_outlined), findsNothing);
+      expect(find.byTooltip('خيارات العميل'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

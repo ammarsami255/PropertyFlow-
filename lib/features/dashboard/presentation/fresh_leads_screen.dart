@@ -231,7 +231,9 @@ class _FreshLeadsScreenState extends ConsumerState<FreshLeadsScreen> {
           allCustomersAsync.when(
             data: (customers) {
               final freshLeads = customers
-                  .where((c) => c.status == AppConstants.statusFresh)
+                  .where(
+                    (c) => !c.isArchived && c.status == AppConstants.statusFresh,
+                  )
                   .toList();
 
               final query = _searchController.text.trim().toLowerCase();

@@ -186,9 +186,10 @@ class CustomerRepository {
   }
 
   /// Builds a targeted update map that NEVER overwrites immutable fields
-  /// (`companyId`, `phone`, `phoneNormalized`, `salesId`, `createdAt`) or
-  /// follow-up fields, sets `updatedAt` to serverTimestamp, and uses
-  /// `FieldValue.delete()` when clearing nullable fields ([SEC-09], [SEC-10]).
+  /// (`companyId`, `phone`, `phoneNormalized`, `salesId`, `createdAt`),
+  /// archive fields, or follow-up fields, sets `updatedAt` to serverTimestamp,
+  /// and uses `FieldValue.delete()` when clearing nullable fields
+  /// ([SEC-09], [SEC-10]).
   ///
   /// When [baseline] is the user's edit-session snapshot (`original`), only
   /// fields changed relative to [baseline] are written so concurrent edits to
@@ -204,6 +205,17 @@ class CustomerRepository {
     final cleanStatus = updated.status;
     validateStatus(cleanStatus);
     validatePrice(updated.price);
+
+    final cleanName = updated.name.trim();
+    final nameChanged = baseline == null || cleanName != baseline.name.trim();
+    if (nameChanged) {
+      if (cleanName.isEmpty) {
+        throw const FormatException(AppConstants.msgRequiredField);
+      }
+      if (cleanName.length > AppConstants.maxNameLength) {
+        throw const FormatException(AppConstants.msgTextTooLong);
+      }
+    }
 
     final cleanNotes = normalizeOptionalText(
       updated.notes,
@@ -251,6 +263,10 @@ class CustomerRepository {
     void putStringOrDelete(String key, String? next, String? prev) {
       if (baseline != null && next == prev) return;
       map[key] = next ?? FieldValue.delete();
+    }
+
+    if (nameChanged) {
+      map['name'] = cleanName;
     }
 
     if (baseline == null || updated.price != baseline.price) {
@@ -811,6 +827,491 @@ class CustomerRepository {
           ).toCreateMap(),
         );
       }
+    });
+  }
+
+  /// Full transactional customer edit including optional atomic phone swap
+  /// with `phone_registry` cleanup/creation, relative diffing against
+  /// [original] baseline, and immutable activity logging.
+  ///
+  /// NEVER writes `companyId`, `salesId`, `createdAt`, follow-up fields, or
+  /// archive fields. Rejects edits to archived customers.
+  Future<void> updateCustomerFull({
+    required Customer original,
+    required Customer updated,
+    required String actorId,
+    required String actorName,
+  }) async {
+    _validateActor(actorId: actorId, actorName: actorName);
+
+    final cleanName = updated.name.trim();
+    final nameChangedFromBaseline = cleanName != original.name.trim();
+    if (nameChangedFromBaseline) {
+      if (cleanName.isEmpty) {
+        throw const FormatException(AppConstants.msgRequiredField);
+      }
+      if (cleanName.length > AppConstants.maxNameLength) {
+        throw const FormatException(AppConstants.msgTextTooLong);
+      }
+    }
+
+    final phoneEditedFromBaseline =
+        updated.phone.trim() != original.phone.trim() ||
+            updated.phoneNormalized != original.phoneNormalized;
+    String? requestedNewNorm;
+    if (phoneEditedFromBaseline) {
+      requestedNewNorm = PhoneUtils.normalizeEgyptianPhone(updated.phone);
+      if (requestedNewNorm == null) {
+        throw const FormatException(AppConstants.msgInvalidPhone);
+      }
+    }
+
+    final actorRef = _usersCol.doc(actorId.trim());
+    final customerRef = _customersCol.doc(original.id);
+
+    String? existingSalesOwnerId;
+
+    await _firestore.runTransaction((transaction) async {
+      // Reset on every transaction retry attempt ([SEC-16]).
+      existingSalesOwnerId = null;
+
+      final actorSnap = await transaction.get(actorRef);
+      if (!actorSnap.exists) {
+        throw const FormatException(AppConstants.msgAccountDisabled);
+      }
+      final actor = AppUser.fromFirestore(actorSnap);
+      if (!actor.isActive) {
+        throw const FormatException(AppConstants.msgAccountDisabled);
+      }
+
+      final customerSnap = await transaction.get(customerRef);
+      if (!customerSnap.exists) {
+        throw const FormatException(AppConstants.msgCustomerNotFound);
+      }
+      final current = Customer.fromFirestore(customerSnap);
+
+      if (actor.companyId != current.companyId) {
+        throw const FormatException(AppConstants.msgLeadReassignedAway);
+      }
+      final isAdmin = actor.isAdmin && actor.isActive;
+      if (!isAdmin && current.salesId != actor.uid) {
+        throw const FormatException(AppConstants.msgLeadReassignedAway);
+      }
+      if (current.isArchived) {
+        throw const FormatException(AppConstants.msgCannotEditArchived);
+      }
+
+      final isPhoneNormSwap = requestedNewNorm != null &&
+          requestedNewNorm != current.phoneNormalized;
+
+      DocumentReference<Map<String, dynamic>>? newRegRef;
+      DocumentSnapshot<Map<String, dynamic>>? newRegSnap;
+      DocumentReference<Map<String, dynamic>>? oldRegRef;
+      DocumentSnapshot<Map<String, dynamic>>? oldRegSnap;
+      String? newRegExistingCustomerId;
+      String? newRegExistingSalesId;
+
+      if (isPhoneNormSwap) {
+        newRegRef = _registryCol.doc('${current.companyId}_$requestedNewNorm');
+        newRegSnap = await transaction.get(newRegRef);
+        if (newRegSnap.exists) {
+          final regData = newRegSnap.data() ?? const {};
+          newRegExistingCustomerId = regData['customerId'] as String?;
+          newRegExistingSalesId = regData['salesId'] as String?;
+          if (newRegExistingCustomerId != current.id) {
+            if (isAdmin) {
+              final existingOwner = regData['salesId'];
+              if (existingOwner is String && existingOwner.isNotEmpty) {
+                existingSalesOwnerId = existingOwner;
+              }
+            }
+            throw const DuplicatePhoneException(AppConstants.msgDuplicateSales);
+          }
+        }
+
+        final oldNorm = resolveRegistryPhone(current);
+        if (oldNorm != null &&
+            oldNorm.isNotEmpty &&
+            oldNorm != requestedNewNorm) {
+          oldRegRef = _registryCol.doc('${current.companyId}_$oldNorm');
+          oldRegSnap = await transaction.get(oldRegRef);
+        }
+      }
+
+      final updateMap = buildSafeUpdateMap(
+        updated: updated,
+        baseline: original,
+        current: current,
+      );
+
+      final cleanPhone = updated.phone.trim();
+      if (isPhoneNormSwap) {
+        updateMap['phone'] = cleanPhone;
+        updateMap['phoneNormalized'] = requestedNewNorm;
+      }
+
+      // If nothing besides updatedAt changed, skip empty writes & logs
+      if (updateMap.keys.length <= 1) return;
+
+      // 1. Atomic phone_registry swap (only when phoneNormalized changed)
+      if (isPhoneNormSwap && newRegRef != null && newRegSnap != null) {
+        if (oldRegRef != null &&
+            oldRegSnap != null &&
+            oldRegSnap.exists &&
+            oldRegSnap.data()?['customerId'] == current.id) {
+          transaction.delete(oldRegRef);
+        }
+        if (!newRegSnap.exists) {
+          transaction.set(newRegRef, {
+            'companyId': current.companyId,
+            'phoneNormalized': requestedNewNorm,
+            'customerId': current.id,
+            'salesId': current.salesId,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        } else if (newRegExistingSalesId != current.salesId && isAdmin) {
+          transaction.update(newRegRef, {'salesId': current.salesId});
+        }
+      }
+
+      // 2. Update customer document
+      transaction.update(customerRef, updateMap);
+
+      // 3. Log targeted activities atomically in same transaction
+      if (updateMap.containsKey('status') && updated.status != current.status) {
+        final actRef = _activitiesCol(current.id).doc();
+        final oldLabel = AppConstants.statusLabel(current.status);
+        final newLabel = AppConstants.statusLabel(updated.status);
+        transaction.set(
+          actRef,
+          _makeActivity(
+            id: actRef.id,
+            companyId: current.companyId,
+            customerId: current.id,
+            type: AppConstants.activityStatusChange,
+            actorId: actorId,
+            actorName: actorName,
+            summary: 'تم تغيير الحالة من "$oldLabel" إلى "$newLabel"',
+            oldValue: oldLabel,
+            newValue: newLabel,
+          ).toCreateMap(),
+        );
+      }
+
+      if (updateMap.containsKey('price') && updated.price != current.price) {
+        final actRef = _activitiesCol(current.id).doc();
+        final oldPrice = _formatPrice(current.price);
+        final newPrice = _formatPrice(updated.price);
+        transaction.set(
+          actRef,
+          _makeActivity(
+            id: actRef.id,
+            companyId: current.companyId,
+            customerId: current.id,
+            type: AppConstants.activityPriceChange,
+            actorId: actorId,
+            actorName: actorName,
+            summary: 'تم تغيير السعر من $oldPrice إلى $newPrice',
+            oldValue: oldPrice,
+            newValue: newPrice,
+          ).toCreateMap(),
+        );
+      }
+
+      final isLegacyLostUntouched = original.status == AppConstants.statusLost &&
+          updated.status == AppConstants.statusLost &&
+          updated.lostReason == original.lostReason &&
+          updated.lostReasonNote == original.lostReasonNote &&
+          (updated.lostReason == null || updated.lostReason!.isEmpty);
+      final cleanLostReason = validateLostReason(
+        status: updated.status,
+        lostReason: updated.lostReason,
+        requireWhenLost: !isLegacyLostUntouched,
+      );
+      final cleanLostReasonNote = updated.status == AppConstants.statusLost
+          ? normalizeOptionalText(
+              updated.lostReasonNote,
+              AppConstants.maxShortNoteLength,
+            )
+          : null;
+
+      if (updated.status == AppConstants.statusLost &&
+          (updateMap.containsKey('lostReason') ||
+              updateMap.containsKey('lostReasonNote')) &&
+          (cleanLostReason != current.lostReason ||
+              cleanLostReasonNote != current.lostReasonNote)) {
+        final actRef = _activitiesCol(current.id).doc();
+        final oldLabel = current.lostReason != null
+            ? AppConstants.lostReasonLabel(current.lostReason!)
+            : null;
+        final newLabel = cleanLostReason != null
+            ? AppConstants.lostReasonLabel(cleanLostReason)
+            : '';
+        final noteSuffix =
+            cleanLostReasonNote != null ? ' - $cleanLostReasonNote' : '';
+        transaction.set(
+          actRef,
+          _makeActivity(
+            id: actRef.id,
+            companyId: current.companyId,
+            customerId: current.id,
+            type: AppConstants.activityLostReasonUpdated,
+            actorId: actorId,
+            actorName: actorName,
+            summary: 'سبب الخسارة: $newLabel$noteSuffix',
+            oldValue: oldLabel,
+            newValue: newLabel,
+          ).toCreateMap(),
+        );
+      }
+
+      // Summary activity for general edited fields
+      final cleanEmail = normalizeOptionalText(
+        updated.email,
+        AppConstants.maxEmailLength,
+      );
+      final cleanProjectId = normalizeOptionalText(updated.projectId, 128);
+      final cleanProjectName = normalizeOptionalText(updated.projectName, 200);
+      final cleanUnitId = normalizeOptionalText(updated.unitId, 128);
+      final cleanUnitName = normalizeOptionalText(updated.unitName, 200);
+      final cleanLeadSource = validateLeadSource(updated.leadSource);
+      final cleanLeadSourceNote = cleanLeadSource == null
+          ? null
+          : normalizeOptionalText(
+              updated.leadSourceNote,
+              AppConstants.maxShortNoteLength,
+            );
+      final cleanNotes = normalizeOptionalText(
+        updated.notes,
+        AppConstants.maxCustomerNotesLength,
+      );
+
+      final changedFields = <String>[];
+      String? singleOld;
+      String? singleNew;
+      String? singleSummary;
+
+      if (updateMap.containsKey('name') && cleanName != current.name) {
+        changedFields.add('الاسم');
+        singleOld = current.name;
+        singleNew = cleanName;
+        singleSummary = 'تم تعديل الاسم من "${current.name}" إلى "$cleanName"';
+      }
+      if (isPhoneNormSwap && cleanPhone != current.phone) {
+        changedFields.add('الهاتف');
+        singleOld = current.phone;
+        singleNew = cleanPhone;
+        singleSummary =
+            'تم تعديل رقم الهاتف من "${current.phone}" إلى "$cleanPhone"';
+      }
+      if (updateMap.containsKey('email') && cleanEmail != current.email) {
+        changedFields.add('البريد الإلكتروني');
+        singleOld = current.email;
+        singleNew = cleanEmail;
+        singleSummary = cleanEmail != null
+            ? 'تم تعديل البريد الإلكتروني إلى "$cleanEmail"'
+            : 'تم مسح البريد الإلكتروني';
+      }
+      if ((updateMap.containsKey('projectId') ||
+              updateMap.containsKey('projectName')) &&
+          (cleanProjectId != current.projectId ||
+              cleanProjectName != current.projectName)) {
+        changedFields.add('المشروع');
+        singleOld = current.projectName;
+        singleNew = cleanProjectName;
+        singleSummary = cleanProjectName != null
+            ? 'تم تعديل المشروع إلى "$cleanProjectName"'
+            : 'تم إلغاء ربط المشروع';
+      }
+      if ((updateMap.containsKey('unitId') ||
+              updateMap.containsKey('unitName')) &&
+          (cleanUnitId != current.unitId || cleanUnitName != current.unitName)) {
+        changedFields.add('الوحدة');
+        singleOld = current.unitName;
+        singleNew = cleanUnitName;
+        singleSummary = cleanUnitName != null
+            ? 'تم تعديل الوحدة إلى "$cleanUnitName"'
+            : 'تم إلغاء ربط الوحدة';
+      }
+      if ((updateMap.containsKey('leadSource') ||
+              updateMap.containsKey('leadSourceNote')) &&
+          (cleanLeadSource != current.leadSource ||
+              cleanLeadSourceNote != current.leadSourceNote)) {
+        changedFields.add('مصدر العميل');
+        singleOld = current.leadSource != null
+            ? AppConstants.leadSourceLabel(current.leadSource!)
+            : null;
+        singleNew = cleanLeadSource != null
+            ? AppConstants.leadSourceLabel(cleanLeadSource)
+            : null;
+        singleSummary = singleNew != null
+            ? 'تم تعديل مصدر العميل إلى "$singleNew"'
+            : 'تم مسح مصدر العميل';
+      }
+      if (updateMap.containsKey('notes') && cleanNotes != current.notes) {
+        changedFields.add('الملاحظات');
+        singleSummary = cleanNotes != null
+            ? 'تم تعديل الملاحظات: ${clampText(cleanNotes, 140)}'
+            : 'تم مسح الملاحظات';
+      }
+
+      if (changedFields.isNotEmpty) {
+        final actRef = _activitiesCol(current.id).doc();
+        final isSingle = changedFields.length == 1;
+        transaction.set(
+          actRef,
+          _makeActivity(
+            id: actRef.id,
+            companyId: current.companyId,
+            customerId: current.id,
+            type: AppConstants.activityCustomerEdited,
+            actorId: actorId,
+            actorName: actorName,
+            summary: isSingle && singleSummary != null
+                ? singleSummary
+                : 'تم تعديل بيانات العميل: ${changedFields.join('، ')}',
+            oldValue: isSingle ? singleOld : null,
+            newValue: isSingle ? singleNew : null,
+          ).toCreateMap(),
+        );
+      }
+    }).catchError((Object error) async {
+      if (error is DuplicatePhoneException && existingSalesOwnerId != null) {
+        final salesName = await resolveSalesName(existingSalesOwnerId!);
+        final displayOwner = (salesName != null && salesName.trim().isNotEmpty)
+            ? salesName.trim()
+            : AppConstants.msgUnknownEmployee;
+        throw DuplicatePhoneException(
+          '${AppConstants.msgDuplicateAdminPrefix}$displayOwner',
+        );
+      }
+      throw error;
+    });
+  }
+
+  /// Archives a customer without deleting it or releasing its `phone_registry`
+  /// entry, relationships, follow-ups, or activity timeline. Idempotent when
+  /// already archived.
+  Future<void> archiveCustomer({
+    required Customer customer,
+    required String actorId,
+    required String actorName,
+    String? reason,
+  }) async {
+    _validateActor(actorId: actorId, actorName: actorName);
+    final cleanReason = normalizeOptionalText(
+      reason,
+      AppConstants.maxShortNoteLength,
+    );
+
+    final actorRef = _usersCol.doc(actorId.trim());
+    final customerRef = _customersCol.doc(customer.id);
+
+    await _firestore.runTransaction((transaction) async {
+      final actorSnap = await transaction.get(actorRef);
+      if (!actorSnap.exists) {
+        throw const FormatException(AppConstants.msgAccountDisabled);
+      }
+      final actor = AppUser.fromFirestore(actorSnap);
+      if (!actor.isActive) {
+        throw const FormatException(AppConstants.msgAccountDisabled);
+      }
+
+      final snap = await transaction.get(customerRef);
+      if (!snap.exists) {
+        throw const FormatException(AppConstants.msgCustomerNotFound);
+      }
+      final current = Customer.fromFirestore(snap);
+
+      if (actor.companyId != current.companyId ||
+          (!actor.isAdmin && current.salesId != actor.uid)) {
+        throw const FormatException(AppConstants.msgArchivePermissionDenied);
+      }
+      if (current.isArchived) return; // Idempotent no-op
+
+      transaction.update(customerRef, {
+        'isArchived': true,
+        'archivedAt': FieldValue.serverTimestamp(),
+        'archivedBy': actorId.trim(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      final actRef = _activitiesCol(current.id).doc();
+      transaction.set(
+        actRef,
+        _makeActivity(
+          id: actRef.id,
+          companyId: current.companyId,
+          customerId: current.id,
+          type: AppConstants.activityArchived,
+          actorId: actorId,
+          actorName: actorName,
+          summary: cleanReason != null
+              ? 'تمت أرشفة العميل - السبب: $cleanReason'
+              : 'تمت أرشفة العميل',
+          oldValue: 'نشط',
+          newValue: 'مؤرشف',
+        ).toCreateMap(),
+      );
+    });
+  }
+
+  /// Restores an archived customer back to active status. Idempotent when
+  /// already active.
+  Future<void> restoreCustomer({
+    required Customer customer,
+    required String actorId,
+    required String actorName,
+  }) async {
+    _validateActor(actorId: actorId, actorName: actorName);
+
+    final actorRef = _usersCol.doc(actorId.trim());
+    final customerRef = _customersCol.doc(customer.id);
+
+    await _firestore.runTransaction((transaction) async {
+      final actorSnap = await transaction.get(actorRef);
+      if (!actorSnap.exists) {
+        throw const FormatException(AppConstants.msgAccountDisabled);
+      }
+      final actor = AppUser.fromFirestore(actorSnap);
+      if (!actor.isActive) {
+        throw const FormatException(AppConstants.msgAccountDisabled);
+      }
+
+      final snap = await transaction.get(customerRef);
+      if (!snap.exists) {
+        throw const FormatException(AppConstants.msgCustomerNotFound);
+      }
+      final current = Customer.fromFirestore(snap);
+
+      if (actor.companyId != current.companyId ||
+          (!actor.isAdmin && current.salesId != actor.uid)) {
+        throw const FormatException(AppConstants.msgArchivePermissionDenied);
+      }
+      if (!current.isArchived) return; // Idempotent no-op
+
+      transaction.update(customerRef, {
+        'isArchived': false,
+        'archivedAt': FieldValue.delete(),
+        'archivedBy': FieldValue.delete(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      final actRef = _activitiesCol(current.id).doc();
+      transaction.set(
+        actRef,
+        _makeActivity(
+          id: actRef.id,
+          companyId: current.companyId,
+          customerId: current.id,
+          type: AppConstants.activityRestored,
+          actorId: actorId,
+          actorName: actorName,
+          summary: 'تم استرجاع العميل من الأرشيف',
+          oldValue: 'مؤرشف',
+          newValue: 'نشط',
+        ).toCreateMap(),
+      );
     });
   }
 

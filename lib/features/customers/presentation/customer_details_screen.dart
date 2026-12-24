@@ -9,6 +9,7 @@ import '../../../core/utils/responsive_utils.dart';
 import '../../auth/data/auth_repository.dart';
 import '../data/customer_repository.dart';
 import '../domain/customer_model.dart';
+import 'add_customer_dialog.dart';
 import 'widgets/activity_timeline_section.dart';
 import 'widgets/customer_contact_actions.dart';
 import 'widgets/follow_up_dialog.dart';
@@ -28,86 +29,11 @@ class CustomerDetailsScreen extends ConsumerStatefulWidget {
 }
 
 class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
-  final _formKey = GlobalKey<FormState>();
-
-  late String _status;
-  String? _leadSource;
-  String? _lostReason;
-
-  late final TextEditingController _priceController;
-  late final TextEditingController _notesController;
-  late final TextEditingController _leadSourceNoteController;
-  late final TextEditingController _lostReasonNoteController;
-
-  bool _isEditing = false;
-  bool _isSaving = false;
   bool _isProcessingFollowUp = false;
-  Customer? _editBaseline;
+  bool _isProcessingArchive = false;
 
   String? _resolvedForSalesId;
   String? _salesName;
-
-  @override
-  void initState() {
-    super.initState();
-    _status = AppConstants.allStatuses.contains(widget.customer.status)
-        ? widget.customer.status
-        : AppConstants.statusFresh;
-    _leadSource = widget.customer.leadSource;
-    _lostReason = widget.customer.lostReason;
-
-    _priceController = TextEditingController();
-    _notesController = TextEditingController();
-    _leadSourceNoteController = TextEditingController();
-    _lostReasonNoteController = TextEditingController();
-  }
-
-  @override
-  void dispose() {
-    _priceController.dispose();
-    _notesController.dispose();
-    _leadSourceNoteController.dispose();
-    _lostReasonNoteController.dispose();
-    super.dispose();
-  }
-
-  void _syncEditStateFromCustomer(Customer customer) {
-    _status = AppConstants.allStatuses.contains(customer.status)
-        ? customer.status
-        : AppConstants.statusFresh;
-    _leadSource = (customer.leadSource != null &&
-            AppConstants.allLeadSources.contains(customer.leadSource))
-        ? customer.leadSource
-        : null;
-    _lostReason = (customer.lostReason != null &&
-            AppConstants.allLostReasons.contains(customer.lostReason))
-        ? customer.lostReason
-        : null;
-    _priceController.text = _formatPriceForInput(customer.price);
-    _notesController.text = customer.notes ?? '';
-    _leadSourceNoteController.text = customer.leadSourceNote ?? '';
-    _lostReasonNoteController.text = customer.lostReasonNote ?? '';
-  }
-
-  String _formatPriceForInput(double price) {
-    if (price == price.roundToDouble()) {
-      return price.toInt().toString();
-    }
-    return price.toString();
-  }
-
-  double? _parseValidPrice(String raw) {
-    final cleaned = raw.replaceAll(',', '').trim();
-    if (cleaned.isEmpty) return null;
-    final parsed = double.tryParse(cleaned);
-    if (parsed == null ||
-        !parsed.isFinite ||
-        parsed < 0 ||
-        parsed > AppConstants.maxCustomerPrice) {
-      return null;
-    }
-    return parsed;
-  }
 
   void _ensureSalesNameLoaded(String salesId) {
     if (_resolvedForSalesId == salesId) return;
@@ -143,9 +69,21 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
     );
   }
 
-  Future<void> _saveChanges(Customer liveCustomer) async {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _openEditDialog(Customer liveCustomer) async {
+    if (liveCustomer.isArchived) {
+      _showSnackBar(
+        AppConstants.msgCannotEditArchived,
+        backgroundColor: Colors.brown,
+      );
+      return;
+    }
+    await showDialog<bool>(
+      context: context,
+      builder: (_) => AddCustomerDialog(initialCustomer: liveCustomer),
+    );
+  }
 
+  Future<void> _handleArchiveCustomer(Customer liveCustomer) async {
     final currentUser = ref.read(currentUserProfileProvider).value;
     if (currentUser == null || !currentUser.isActive) {
       _showSnackBar(
@@ -154,96 +92,40 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
       );
       return;
     }
-
     final canEdit = currentUser.isAdmin ||
         (currentUser.isSales && liveCustomer.salesId == currentUser.uid);
     if (!canEdit) {
-      setState(() {
-        _isEditing = false;
-        _editBaseline = null;
-      });
       _showSnackBar(
-        AppConstants.msgLeadReassignedAway,
+        AppConstants.msgArchivePermissionDenied,
         backgroundColor: Colors.red,
       );
       return;
     }
 
-    // [SEC-07] & [SEC-12]: Strict price validation; never silently keep old price
-    final parsedPrice = _parseValidPrice(_priceController.text);
-    if (parsedPrice == null) {
-      _showSnackBar(
-        AppConstants.msgInvalidPrice,
-        backgroundColor: Colors.red,
-      );
-      return;
-    }
-
-    final isLost = _status == AppConstants.statusLost;
-    if (isLost &&
-        (_lostReason == null ||
-            !AppConstants.allLostReasons.contains(_lostReason))) {
-      _showSnackBar(
-        AppConstants.msgLostReasonRequired,
-        backgroundColor: Colors.red,
-      );
-      return;
-    }
-
-    final trimmedNotes = _notesController.text.trim();
-    final effectiveLeadSource = (_leadSource != null &&
-            AppConstants.allLeadSources.contains(_leadSource))
-        ? _leadSource
-        : null;
-    final trimmedLeadSourceNote = _leadSourceNoteController.text.trim();
-    final trimmedLostReasonNote = _lostReasonNoteController.text.trim();
-
-    final baseline = _editBaseline ?? liveCustomer;
-    final updated = baseline.copyWith(
-      status: _status,
-      price: parsedPrice,
-      notes: trimmedNotes.isEmpty ? null : trimmedNotes,
-      clearNotes: trimmedNotes.isEmpty,
-      leadSource: effectiveLeadSource,
-      leadSourceNote:
-          effectiveLeadSource != null ? trimmedLeadSourceNote : null,
-      clearLeadSource: effectiveLeadSource == null,
-      lostReason: isLost ? _lostReason : null,
-      lostReasonNote: isLost ? trimmedLostReasonNote : null,
-      clearLostReason: !isLost,
+    final result = await showDialog<_ArchiveCustomerResult>(
+      context: context,
+      builder: (_) => _ArchiveCustomerDialog(customerName: liveCustomer.name),
     );
+    if (result == null || !mounted) return;
 
-    final actorName = currentUser.name.trim().isNotEmpty
-        ? currentUser.name.trim()
-        : currentUser.email.trim();
-
-    setState(() => _isSaving = true);
+    setState(() => _isProcessingArchive = true);
     try {
-      await ref.read(customerRepositoryProvider).updateCustomerFields(
-            original: baseline,
-            updated: updated,
+      await ref.read(customerRepositoryProvider).archiveCustomer(
+            customer: liveCustomer,
             actorId: currentUser.uid,
-            actorName: actorName,
+            actorName: CustomerRepository.actorNameFor(currentUser),
+            reason: result.reason,
           );
-
-      if (!mounted) return;
-      setState(() {
-        _isEditing = false;
-        _editBaseline = null;
-      });
-      _showSnackBar('تم تحديث بيانات العميل بنجاح');
+      _showSnackBar(
+        AppConstants.msgCustomerArchived,
+        backgroundColor: Colors.brown.shade700,
+      );
     } on FormatException catch (e) {
       _showSnackBar(e.message, backgroundColor: Colors.red);
     } on FirebaseException catch (e) {
       if (e.code == 'permission-denied' || e.code == 'unauthenticated') {
-        if (mounted) {
-          setState(() {
-            _isEditing = false;
-            _editBaseline = null;
-          });
-        }
         _showSnackBar(
-          AppConstants.msgLeadReassignedAway,
+          AppConstants.msgArchivePermissionDenied,
           backgroundColor: Colors.red,
         );
       } else {
@@ -255,7 +137,89 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
     } catch (_) {
       _showSnackBar(AppConstants.msgGenericError, backgroundColor: Colors.red);
     } finally {
-      if (mounted) setState(() => _isSaving = false);
+      if (mounted) setState(() => _isProcessingArchive = false);
+    }
+  }
+
+  Future<void> _handleRestoreCustomer(Customer liveCustomer) async {
+    final currentUser = ref.read(currentUserProfileProvider).value;
+    if (currentUser == null || !currentUser.isActive) {
+      _showSnackBar(
+        AppConstants.msgAccountDisabled,
+        backgroundColor: Colors.red,
+      );
+      return;
+    }
+    final canEdit = currentUser.isAdmin ||
+        (currentUser.isSales && liveCustomer.salesId == currentUser.uid);
+    if (!canEdit) {
+      _showSnackBar(
+        AppConstants.msgArchivePermissionDenied,
+        backgroundColor: Colors.red,
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          title: const Text(
+            'استرجاع العميل',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          content: Text(
+            'هل تريد استرجاع العميل "${liveCustomer.name}" إلى قائمة العملاء النشطين؟',
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('استرجاع'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isProcessingArchive = true);
+    try {
+      await ref.read(customerRepositoryProvider).restoreCustomer(
+            customer: liveCustomer,
+            actorId: currentUser.uid,
+            actorName: CustomerRepository.actorNameFor(currentUser),
+          );
+      _showSnackBar(
+        AppConstants.msgCustomerRestored,
+        backgroundColor: Colors.teal.shade700,
+      );
+    } on FormatException catch (e) {
+      _showSnackBar(e.message, backgroundColor: Colors.red);
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied' || e.code == 'unauthenticated') {
+        _showSnackBar(
+          AppConstants.msgArchivePermissionDenied,
+          backgroundColor: Colors.red,
+        );
+      } else {
+        _showSnackBar(
+          e.message ?? AppConstants.msgGenericError,
+          backgroundColor: Colors.red,
+        );
+      }
+    } catch (_) {
+      _showSnackBar(AppConstants.msgGenericError, backgroundColor: Colors.red);
+    } finally {
+      if (mounted) setState(() => _isProcessingArchive = false);
     }
   }
 
@@ -521,24 +485,9 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
             (currentUser.isAdmin ||
                 (currentUser.isSales && liveCustomer.salesId == currentUser.uid));
         final canReassign = currentUser.isActive && currentUser.isAdmin;
-        final isEditingActive = _isEditing && canEdit;
+        final isArchived = liveCustomer.isArchived;
 
-        final displayStatus = isEditingActive ? _status : liveCustomer.status;
-        final effectiveEditStatus =
-            AppConstants.allStatuses.contains(_status)
-                ? _status
-                : (AppConstants.allStatuses.contains(liveCustomer.status)
-                    ? liveCustomer.status
-                    : AppConstants.statusFresh);
-        final effectiveEditLeadSource = (_leadSource != null &&
-                AppConstants.allLeadSources.contains(_leadSource))
-            ? _leadSource
-            : null;
-        final effectiveEditLostReason = (_lostReason != null &&
-                AppConstants.allLostReasons.contains(_lostReason))
-            ? _lostReason
-            : null;
-
+        final displayStatus = liveCustomer.status;
         final dateFormatter = DateFormat('yyyy/MM/dd - hh:mm a');
         final isMobile = context.isMobile;
 
@@ -551,21 +500,106 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
-                if (canReassign && !isEditingActive)
-                  IconButton(
-                    icon: const Icon(Icons.swap_horiz),
-                    tooltip: 'نقل العميل',
-                    onPressed: () => _openReassignDialog(liveCustomer),
-                  ),
-                if (canEdit && !isEditingActive)
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined),
-                    tooltip: 'تعديل',
-                    onPressed: () => setState(() {
-                      _editBaseline = liveCustomer;
-                      _syncEditStateFromCustomer(liveCustomer);
-                      _isEditing = true;
-                    }),
+                if (canEdit || canReassign)
+                  PopupMenuButton<String>(
+                    tooltip: 'خيارات العميل',
+                    enabled: !_isProcessingArchive,
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'edit':
+                          _openEditDialog(liveCustomer);
+                          break;
+                        case 'reassign':
+                          _openReassignDialog(liveCustomer);
+                          break;
+                        case 'archive':
+                          _handleArchiveCustomer(liveCustomer);
+                          break;
+                        case 'restore':
+                          _handleRestoreCustomer(liveCustomer);
+                          break;
+                      }
+                    },
+                    itemBuilder: (ctx) => [
+                      if (canEdit && !isArchived)
+                        const PopupMenuItem<String>(
+                          value: 'edit',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.edit_outlined, size: 20),
+                              SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  'تعديل بيانات العميل',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (canReassign)
+                        const PopupMenuItem<String>(
+                          value: 'reassign',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.swap_horiz, size: 20),
+                              SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  'نقل العميل',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (canEdit && !isArchived)
+                        PopupMenuItem<String>(
+                          value: 'archive',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.archive_outlined,
+                                size: 20,
+                                color: Colors.brown.shade700,
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  'أرشفة العميل',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: Colors.brown.shade800),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (canEdit && isArchived)
+                        const PopupMenuItem<String>(
+                          value: 'restore',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.unarchive_outlined,
+                                size: 20,
+                                color: Colors.teal,
+                              ),
+                              SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  'استرجاع العميل',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: Colors.teal),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
               ],
             ),
@@ -577,7 +611,15 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Main customer info & edit card
+                      if (isArchived) ...[
+                        _buildArchivedBanner(
+                          liveCustomer,
+                          canRestore: canEdit,
+                          dateFormatter: dateFormatter,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                      // Main customer info card
                       Card(
                         elevation: 1,
                         shape: RoundedRectangleBorder(
@@ -588,11 +630,9 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                           padding: isMobile
                               ? const EdgeInsets.all(18)
                               : const EdgeInsets.all(28),
-                          child: Form(
-                            key: _formKey,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
                                 // Header: Name & Status Badge
                                 Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -696,7 +736,8 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                           CustomerContactActions(
                                             customer: liveCustomer,
                                             compact: false,
-                                            canLogActivity: canEdit,
+                                            canLogActivity:
+                                                canEdit && !isArchived,
                                           ),
                                         ],
                                       ),
@@ -753,11 +794,10 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                   ],
                                 ),
 
-                                // Lost Reason Display (View Mode)
-                                if (!isEditingActive &&
-                                    (liveCustomer.status ==
-                                            AppConstants.statusLost ||
-                                        liveCustomer.lostReason != null)) ...[
+                                // Lost Reason Display
+                                if (liveCustomer.status ==
+                                        AppConstants.statusLost ||
+                                    liveCustomer.lostReason != null) ...[
                                   const SizedBox(height: 20),
                                   _buildLostReasonBanner(liveCustomer),
                                 ],
@@ -773,262 +813,15 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                       ?.copyWith(fontWeight: FontWeight.bold),
                                 ),
                                 const SizedBox(height: 8),
-                                if (isEditingActive)
-                                  TextFormField(
-                                    controller: _priceController,
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                    decoration: const InputDecoration(
-                                      labelText: 'السعر *',
-                                      suffixText: AppConstants.currency,
-                                    ),
-                                    validator: (val) {
-                                      if (val == null || val.trim().isEmpty) {
-                                        return AppConstants.msgRequiredField;
-                                      }
-                                      if (_parseValidPrice(val) == null) {
-                                        return AppConstants.msgInvalidPrice;
-                                      }
-                                      return null;
-                                    },
-                                  )
-                                else
-                                  Text(
-                                    '${NumberFormat('#,###.##').format(liveCustomer.price)} ${AppConstants.currency}',
-                                    style: const TextStyle(
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.bold,
-                                      color: AppTheme.primaryColor,
-                                    ),
+                                Text(
+                                  '${NumberFormat('#,###.##').format(liveCustomer.price)} ${AppConstants.currency}',
+                                  style: const TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppTheme.primaryColor,
                                   ),
+                                ),
                                 const SizedBox(height: 22),
-
-                                // Status, Lost Reason, and Lead Source (Edit Mode)
-                                if (isEditingActive) ...[
-                                  DropdownButtonFormField<String>(
-                                    key: ValueKey(
-                                      'edit_status_$effectiveEditStatus',
-                                    ),
-                                    initialValue: effectiveEditStatus,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'الحالة *',
-                                      prefixIcon: Icon(
-                                        Icons.flag_outlined,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    items: AppConstants.allStatuses
-                                        .map(
-                                          (st) => DropdownMenuItem(
-                                            value: st,
-                                            child: Text(
-                                              AppConstants.statusLabel(st),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        )
-                                        .toList(),
-                                    onChanged: (st) {
-                                      if (st != null) {
-                                        setState(() {
-                                          _status = st;
-                                          if (st != AppConstants.statusLost) {
-                                            _lostReason = null;
-                                            _lostReasonNoteController.clear();
-                                          }
-                                        });
-                                      }
-                                    },
-                                  ),
-                                  if (effectiveEditStatus ==
-                                      AppConstants.statusLost) ...[
-                                    const SizedBox(height: 16),
-                                    Container(
-                                      padding: const EdgeInsets.all(14),
-                                      decoration: BoxDecoration(
-                                        color: Colors.red.shade50
-                                            .withValues(alpha: 0.65),
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: Colors.red.shade200,
-                                        ),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          DropdownButtonFormField<String?>(
-                                            key: ValueKey(
-                                              'edit_lost_$effectiveEditLostReason',
-                                            ),
-                                            initialValue:
-                                                effectiveEditLostReason,
-                                            isExpanded: true,
-                                            decoration: const InputDecoration(
-                                              labelText: 'سبب الخسارة *',
-                                              prefixIcon: Icon(
-                                                Icons.heart_broken_outlined,
-                                                size: 20,
-                                              ),
-                                            ),
-                                            hint: const Text(
-                                              'اختر سبب الخسارة',
-                                            ),
-                                            items: AppConstants.allLostReasons
-                                                .map(
-                                                  (reason) =>
-                                                      DropdownMenuItem<String?>(
-                                                    value: reason,
-                                                    child: Row(
-                                                      children: [
-                                                        Icon(
-                                                          AppConstants
-                                                              .lostReasonIcon(
-                                                            reason,
-                                                          ),
-                                                          size: 17,
-                                                          color: AppConstants
-                                                              .lostReasonColor(
-                                                            reason,
-                                                          ),
-                                                        ),
-                                                        const SizedBox(
-                                                          width: 8,
-                                                        ),
-                                                        Flexible(
-                                                          child: Text(
-                                                            AppConstants
-                                                                .lostReasonLabel(
-                                                              reason,
-                                                            ),
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                )
-                                                .toList(),
-                                            onChanged: (val) => setState(
-                                              () => _lostReason = val,
-                                            ),
-                                            validator: (val) {
-                                              if (_status ==
-                                                      AppConstants.statusLost &&
-                                                  (val == null ||
-                                                      !AppConstants
-                                                          .allLostReasons
-                                                          .contains(val))) {
-                                                return AppConstants
-                                                    .msgLostReasonRequired;
-                                              }
-                                              return null;
-                                            },
-                                          ),
-                                          const SizedBox(height: 12),
-                                          TextFormField(
-                                            controller:
-                                                _lostReasonNoteController,
-                                            maxLines: 2,
-                                            maxLength:
-                                                AppConstants.maxShortNoteLength,
-                                            inputFormatters: [
-                                              LengthLimitingTextInputFormatter(
-                                                AppConstants.maxShortNoteLength,
-                                              ),
-                                            ],
-                                            decoration: const InputDecoration(
-                                              labelText:
-                                                  'تفاصيل إضافية لسبب الخسارة (اختياري)',
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 18),
-                                  DropdownButtonFormField<String?>(
-                                    key: ValueKey(
-                                      'edit_source_$effectiveEditLeadSource',
-                                    ),
-                                    initialValue: effectiveEditLeadSource,
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      labelText: 'مصدر العميل (اختياري)',
-                                      prefixIcon: Icon(
-                                        Icons.campaign_outlined,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    items: [
-                                      const DropdownMenuItem<String?>(
-                                        value: null,
-                                        child: Text(
-                                          'غير محدد',
-                                          style: TextStyle(color: Colors.grey),
-                                        ),
-                                      ),
-                                      ...AppConstants.allLeadSources.map(
-                                        (src) => DropdownMenuItem<String?>(
-                                          value: src,
-                                          child: Row(
-                                            children: [
-                                              Icon(
-                                                AppConstants.leadSourceIcon(
-                                                  src,
-                                                ),
-                                                size: 17,
-                                                color: AppConstants
-                                                    .leadSourceColor(src),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Flexible(
-                                                child: Text(
-                                                  AppConstants.leadSourceLabel(
-                                                    src,
-                                                  ),
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                    onChanged: (val) {
-                                      setState(() {
-                                        _leadSource = val;
-                                        if (val == null) {
-                                          _leadSourceNoteController.clear();
-                                        }
-                                      });
-                                    },
-                                  ),
-                                  if (effectiveEditLeadSource != null) ...[
-                                    const SizedBox(height: 12),
-                                    TextFormField(
-                                      controller: _leadSourceNoteController,
-                                      maxLength:
-                                          AppConstants.maxShortNoteLength,
-                                      inputFormatters: [
-                                        LengthLimitingTextInputFormatter(
-                                          AppConstants.maxShortNoteLength,
-                                        ),
-                                      ],
-                                      decoration: const InputDecoration(
-                                        labelText:
-                                            'تفاصيل مصدر العميل (اختياري)',
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 22),
-                                ],
 
                                 // Notes Section
                                 Text(
@@ -1039,119 +832,29 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                       ?.copyWith(fontWeight: FontWeight.bold),
                                 ),
                                 const SizedBox(height: 8),
-                                if (isEditingActive)
-                                  TextFormField(
-                                    controller: _notesController,
-                                    maxLines: 4,
-                                    maxLength:
-                                        AppConstants.maxCustomerNotesLength,
-                                    inputFormatters: [
-                                      LengthLimitingTextInputFormatter(
-                                        AppConstants.maxCustomerNotesLength,
-                                      ),
-                                    ],
-                                    decoration: const InputDecoration(
-                                      hintText: 'أدخل الملاحظات هنا...',
-                                    ),
-                                  )
-                                else
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(16),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.backgroundColor,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: AppTheme.borderColor,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      liveCustomer.notes?.isNotEmpty == true
-                                          ? liveCustomer.notes!
-                                          : 'لا توجد ملاحظات مسجلة.',
-                                      style: TextStyle(
-                                        color: Colors.grey.shade700,
-                                        height: 1.5,
-                                      ),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.backgroundColor,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: AppTheme.borderColor,
                                     ),
                                   ),
-
-                                if (isEditingActive) ...[
-                                  const SizedBox(height: 28),
-                                  if (isMobile)
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: OutlinedButton(
-                                            onPressed: _isSaving
-                                                ? null
-                                                : () => setState(() {
-                                                      _isEditing = false;
-                                                      _editBaseline = null;
-                                                    }),
-                                            child: const Text('إلغاء'),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: ElevatedButton(
-                                            onPressed: _isSaving
-                                                ? null
-                                                : () =>
-                                                    _saveChanges(liveCustomer),
-                                            child: _isSaving
-                                                ? const SizedBox(
-                                                    width: 20,
-                                                    height: 20,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                      strokeWidth: 2,
-                                                      color: Colors.white,
-                                                    ),
-                                                  )
-                                                : const Text('حفظ التعديلات'),
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  else
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.end,
-                                      children: [
-                                        OutlinedButton(
-                                          onPressed: _isSaving
-                                              ? null
-                                              : () => setState(() {
-                                                    _isEditing = false;
-                                                    _editBaseline = null;
-                                                  }),
-                                          child: const Text('إلغاء'),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        ElevatedButton(
-                                          onPressed: _isSaving
-                                              ? null
-                                              : () =>
-                                                  _saveChanges(liveCustomer),
-                                          child: _isSaving
-                                              ? const SizedBox(
-                                                  width: 20,
-                                                  height: 20,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                    strokeWidth: 2,
-                                                    color: Colors.white,
-                                                  ),
-                                                )
-                                              : const Text('حفظ التعديلات'),
-                                        ),
-                                      ],
+                                  child: Text(
+                                    liveCustomer.notes?.isNotEmpty == true
+                                        ? liveCustomer.notes!
+                                        : 'لا توجد ملاحظات مسجلة.',
+                                    style: TextStyle(
+                                      color: Colors.grey.shade700,
+                                      height: 1.5,
                                     ),
-                                ],
+                                  ),
+                                ),
                               ],
                             ),
                           ),
-                        ),
                       ),
 
                       const SizedBox(height: 16),
@@ -1160,7 +863,7 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                       _buildFollowUpCard(
                         context,
                         liveCustomer: liveCustomer,
-                        canEdit: canEdit,
+                        canEdit: canEdit && !isArchived,
                         dateFormatter: dateFormatter,
                         isMobile: isMobile,
                       ),
@@ -1180,7 +883,7 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                               : const EdgeInsets.all(24),
                           child: ActivityTimelineSection(
                             customer: liveCustomer,
-                            canAddActivity: canEdit,
+                            canAddActivity: canEdit && !isArchived,
                           ),
                         ),
                       ),
@@ -1385,6 +1088,78 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildArchivedBanner(
+    Customer liveCustomer, {
+    required bool canRestore,
+    required DateFormat dateFormatter,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.brown.shade300),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 10,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.archive_outlined,
+                color: Colors.brown.shade700,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppConstants.msgArchivedBanner,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.brown.shade900,
+                      ),
+                    ),
+                    if (liveCustomer.archivedAt != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'تاريخ الأرشفة: ${dateFormatter.format(liveCustomer.archivedAt!.toLocal())}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.brown.shade700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (canRestore)
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.teal,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              ),
+              onPressed: _isProcessingArchive
+                  ? null
+                  : () => _handleRestoreCustomer(liveCustomer),
+              icon: const Icon(Icons.unarchive_outlined, size: 18),
+              label: const Text('استرجاع'),
+            ),
         ],
       ),
     );
@@ -1742,6 +1517,95 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                 ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ArchiveCustomerResult {
+  final String? reason;
+  const _ArchiveCustomerResult(this.reason);
+}
+
+class _ArchiveCustomerDialog extends StatefulWidget {
+  final String customerName;
+  const _ArchiveCustomerDialog({required this.customerName});
+
+  @override
+  State<_ArchiveCustomerDialog> createState() => _ArchiveCustomerDialogState();
+}
+
+class _ArchiveCustomerDialogState extends State<_ArchiveCustomerDialog> {
+  final _reasonController = TextEditingController();
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: const Row(
+          children: [
+            Icon(Icons.archive_outlined, color: Colors.brown),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'أرشفة العميل',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'هل تريد نقل العميل "${widget.customerName}" إلى الأرشيف؟\nلن يتم حذف البيانات أو السجل أو حماية رقم الهاتف، ويمكنك استرجاع العميل في أي وقت.',
+                style: const TextStyle(height: 1.5),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _reasonController,
+                maxLines: 2,
+                maxLength: AppConstants.maxShortNoteLength,
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(
+                    AppConstants.maxShortNoteLength,
+                  ),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'سبب الأرشفة (اختياري)',
+                  hintText: 'مثال: العميل أجّل الشراء للعام القادم',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.of(context).pop(null),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.brown),
+            onPressed: () {
+              final trimmed = _reasonController.text.trim();
+              Navigator.of(context).pop(
+                _ArchiveCustomerResult(trimmed.isEmpty ? null : trimmed),
+              );
+            },
+            child: const Text('تأكيد الأرشفة'),
           ),
         ],
       ),

@@ -27,7 +27,7 @@ void main() {
     });
 
     test('All activity types & manual subset are configured properly', () {
-      expect(AppConstants.allActivityTypes.length, 15);
+      expect(AppConstants.allActivityTypes.length, 18);
       expect(AppConstants.manualActivityTypes.length, 5);
       for (final manual in AppConstants.manualActivityTypes) {
         expect(AppConstants.allActivityTypes, contains(manual));
@@ -35,6 +35,18 @@ void main() {
       expect(
         AppConstants.manualActivityTypes,
         isNot(contains(AppConstants.activityReassigned)),
+      );
+      expect(
+        AppConstants.manualActivityTypes,
+        isNot(contains(AppConstants.activityCustomerEdited)),
+      );
+      expect(
+        AppConstants.manualActivityTypes,
+        isNot(contains(AppConstants.activityArchived)),
+      );
+      expect(
+        AppConstants.manualActivityTypes,
+        isNot(contains(AppConstants.activityRestored)),
       );
       for (final type in AppConstants.allActivityTypes) {
         final label = AppConstants.activityTypeLabel(type);

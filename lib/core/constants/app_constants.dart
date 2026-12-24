@@ -158,6 +158,9 @@ class AppConstants {
   static const String activityFollowUpCleared = 'follow_up_cleared';
   static const String activityLostReasonUpdated = 'lost_reason_updated';
   static const String activityReassigned = 'reassigned';
+  static const String activityCustomerEdited = 'customer_edited';
+  static const String activityArchived = 'archived';
+  static const String activityRestored = 'restored';
 
   static const List<String> allActivityTypes = [
     activityCreated,
@@ -175,6 +178,9 @@ class AppConstants {
     activityFollowUpCleared,
     activityLostReasonUpdated,
     activityReassigned,
+    activityCustomerEdited,
+    activityArchived,
+    activityRestored,
   ];
 
   static const List<String> manualActivityTypes = [
@@ -217,6 +223,12 @@ class AppConstants {
         return 'تحديث سبب الخسارة';
       case activityReassigned:
         return 'نقل عميل';
+      case activityCustomerEdited:
+        return 'تعديل بيانات العميل';
+      case activityArchived:
+        return 'أرشفة عميل';
+      case activityRestored:
+        return 'استرجاع عميل';
       default:
         return type;
     }
@@ -254,6 +266,12 @@ class AppConstants {
         return Colors.red;
       case activityReassigned:
         return Colors.deepPurple;
+      case activityCustomerEdited:
+        return Colors.indigo;
+      case activityArchived:
+        return Colors.brown;
+      case activityRestored:
+        return Colors.teal;
       default:
         return Colors.grey;
     }
@@ -291,6 +309,12 @@ class AppConstants {
         return Icons.heart_broken_outlined;
       case activityReassigned:
         return Icons.swap_horiz;
+      case activityCustomerEdited:
+        return Icons.edit_note_outlined;
+      case activityArchived:
+        return Icons.archive_outlined;
+      case activityRestored:
+        return Icons.unarchive_outlined;
       default:
         return Icons.history;
     }
@@ -512,4 +536,18 @@ class AppConstants {
   static const String msgNoFollowUpScheduled = 'لا توجد متابعة مجدولة لهذا العميل';
   static const String msgTextTooLong = 'النص المدخل أطول من الحد المسموح به';
   static const String msgCannotToggleSelfOrAdmin = 'لا يمكن تعديل حالة هذا الحساب';
+
+  // Feature 2 Arabic Messages (Edit & Archive)
+  static const String msgCustomerUpdated = 'تم تحديث بيانات العميل بنجاح';
+  static const String msgPhoneUpdated = 'تم تحديث رقم الهاتف بنجاح';
+  static const String msgCustomerArchived = 'تمت أرشفة العميل بنجاح';
+  static const String msgCustomerRestored = 'تم استرجاع العميل بنجاح';
+  static const String msgCustomerAlreadyArchived = 'العميل مؤرشف بالفعل';
+  static const String msgCustomerNotArchived = 'العميل نشط بالفعل';
+  static const String msgArchivedBanner =
+      'هذا العميل مؤرشف — يمكنك استرجاعه في أي وقت';
+  static const String msgCannotEditArchived =
+      'لا يمكن تعديل بيانات عميل مؤرشف، قم باسترجاعه أولاً';
+  static const String msgArchivePermissionDenied =
+      'ليست لديك صلاحية لأرشفة أو استرجاع هذا العميل';
 }

@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
@@ -30,9 +31,11 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
   ];
 
   final _searchController = TextEditingController();
+  final _archiveSearchController = TextEditingController();
   String _selectedStatusFilter = 'all';
   String _selectedLeadSourceFilter = 'all';
   String _selectedFollowUpFilter = 'all';
+  bool _showArchived = false;
 
   // [SEC-17]: One-shot guard preventing duplicate sign-out triggers across rebuilds
   bool _isSigningOutDisabled = false;
@@ -40,6 +43,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
   @override
   void dispose() {
     _searchController.dispose();
+    _archiveSearchController.dispose();
     super.dispose();
   }
 
@@ -86,6 +90,91 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const ProfileScreen()),
     );
+  }
+
+  Future<void> _restoreCustomer(Customer customer) async {
+    final currentUser = ref.read(currentUserProfileProvider).valueOrNull;
+    if (currentUser == null ||
+        !currentUser.isActive ||
+        customer.salesId != currentUser.uid) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(AppConstants.msgArchivePermissionDenied),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          title: const Text(
+            'استرجاع العميل',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          content: Text(
+            'هل تريد استرجاع العميل "${customer.name}" إلى قائمة العملاء النشطين؟',
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('استرجاع'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await ref.read(customerRepositoryProvider).restoreCustomer(
+            customer: customer,
+            actorId: currentUser.uid,
+            actorName: CustomerRepository.actorNameFor(currentUser),
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(AppConstants.msgCustomerRestored),
+          backgroundColor: Colors.teal.shade700,
+        ),
+      );
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+      );
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            (e.code == 'permission-denied' || e.code == 'unauthenticated')
+                ? AppConstants.msgArchivePermissionDenied
+                : (e.message ?? AppConstants.msgGenericError),
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(AppConstants.msgGenericError),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   Future<void> _logout() async {
@@ -220,17 +309,28 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
         ),
         body: customersAsync.when(
           data: (customers) {
-            final total = customers.length;
-            final fresh =
-                customers.where((c) => c.status == AppConstants.statusFresh).length;
-            final followUp =
-                customers.where((c) => c.status == AppConstants.statusFollowUp).length;
-            final closed =
-                customers.where((c) => c.status == AppConstants.statusClosed).length;
-            final overdueFollowUps =
-                customers.where((c) => c.isFollowUpOverdueAt(now)).length;
-            final todayFollowUps =
-                customers.where((c) => c.isFollowUpDueTodayAt(now)).length;
+            // Split active vs archived client-side so legacy docs lacking isArchived stay active
+            final activeCustomers =
+                customers.where((c) => !c.isArchived).toList();
+            final archivedCustomers =
+                customers.where((c) => c.isArchived).toList();
+
+            final total = activeCustomers.length;
+            final fresh = activeCustomers
+                .where((c) => c.status == AppConstants.statusFresh)
+                .length;
+            final followUp = activeCustomers
+                .where((c) => c.status == AppConstants.statusFollowUp)
+                .length;
+            final closed = activeCustomers
+                .where((c) => c.status == AppConstants.statusClosed)
+                .length;
+            final overdueFollowUps = activeCustomers
+                .where((c) => c.isFollowUpOverdueAt(now))
+                .length;
+            final todayFollowUps = activeCustomers
+                .where((c) => c.isFollowUpDueTodayAt(now))
+                .length;
 
             // [SEC-16]: Guard dropdown values against membership
             final effectiveStatusFilter = _selectedStatusFilter == 'all' ||
@@ -246,9 +346,9 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                     ? _selectedFollowUpFilter
                     : 'all';
 
-            // Apply search & filters
+            // Apply search & filters (active list)
             final query = _searchController.text.trim().toLowerCase();
-            final filtered = customers.where((c) {
+            final filtered = activeCustomers.where((c) {
               final matchesStatus = effectiveStatusFilter == 'all' ||
                   c.status == effectiveStatusFilter;
               final matchesLeadSource = effectiveLeadSourceFilter == 'all' ||
@@ -269,6 +369,16 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                 effectiveStatusFilter != 'all' ||
                 effectiveLeadSourceFilter != 'all' ||
                 effectiveFollowUpFilter != 'all';
+
+            // Archived search
+            final archiveQuery =
+                _archiveSearchController.text.trim().toLowerCase();
+            final filteredArchived = archivedCustomers.where((c) {
+              if (archiveQuery.isEmpty) return true;
+              return c.name.toLowerCase().contains(archiveQuery) ||
+                  c.phone.contains(archiveQuery) ||
+                  (c.projectName?.toLowerCase().contains(archiveQuery) ?? false);
+            }).toList();
 
             return SingleChildScrollView(
               padding: context.screenPadding,
@@ -297,9 +407,11 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                             count: overdueFollowUps,
                             color: Colors.red.shade700,
                             icon: Icons.warning_amber_rounded,
-                            isActive: effectiveFollowUpFilter == 'overdue',
+                            isActive: !_showArchived &&
+                                effectiveFollowUpFilter == 'overdue',
                             onTap: () {
                               setState(() {
+                                _showArchived = false;
                                 _selectedFollowUpFilter =
                                     effectiveFollowUpFilter == 'overdue'
                                         ? 'all'
@@ -312,9 +424,11 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                             count: todayFollowUps,
                             color: Colors.orange.shade800,
                             icon: Icons.today_outlined,
-                            isActive: effectiveFollowUpFilter == 'today',
+                            isActive: !_showArchived &&
+                                effectiveFollowUpFilter == 'today',
                             onTap: () {
                               setState(() {
+                                _showArchived = false;
                                 _selectedFollowUpFilter =
                                     effectiveFollowUpFilter == 'today'
                                         ? 'all'
@@ -324,8 +438,46 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 18),
 
+                      // Compact Active / Archived Toggle
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              _buildViewToggleButton(
+                                label: 'العملاء النشطون',
+                                icon: Icons.people_alt_outlined,
+                                isSelected: !_showArchived,
+                                onTap: () =>
+                                    setState(() => _showArchived = false),
+                              ),
+                              _buildViewToggleButton(
+                                label: 'الأرشيف (${archivedCustomers.length})',
+                                icon: Icons.archive_outlined,
+                                isSelected: _showArchived,
+                                onTap: () =>
+                                    setState(() => _showArchived = true),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+
+                      if (_showArchived) ...[
+                        _buildArchivedSection(
+                          context,
+                          archivedCustomers: archivedCustomers,
+                          filteredArchived: filteredArchived,
+                          canRestore:
+                              currentUser != null && currentUser.isActive,
+                          currentUserId: currentUser?.uid,
+                        ),
+                      ] else ...[
                       // Header & Add Customer Button
                       Wrap(
                         alignment: WrapAlignment.spaceBetween,
@@ -518,7 +670,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                                 Icon(Icons.folder_open_outlined, size: 48, color: Colors.grey.shade400),
                                 const SizedBox(height: 12),
                                 Text(
-                                  customers.isEmpty
+                                  activeCustomers.isEmpty
                                       ? 'لا يوجد عملاء مضافين حتى الآن'
                                       : 'لا توجد نتائج مطابقة للبحث أو التصفية',
                                   style: TextStyle(color: Colors.grey.shade600, fontSize: 16),
@@ -544,6 +696,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                             );
                           },
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -556,6 +709,249 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildViewToggleButton({
+    required String label,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return ElevatedButton.icon(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: isSelected ? AppTheme.primaryColor : Colors.white,
+        foregroundColor: isSelected ? Colors.white : AppTheme.textPrimary,
+        elevation: 0,
+        side: BorderSide(
+          color: isSelected ? AppTheme.primaryColor : AppTheme.borderColor,
+        ),
+      ),
+      icon: Icon(icon, size: 18),
+      label: Text(label),
+      onPressed: onTap,
+    );
+  }
+
+  Widget _buildArchivedSection(
+    BuildContext context, {
+    required List<Customer> archivedCustomers,
+    required List<Customer> filteredArchived,
+    required bool canRestore,
+    required String? currentUserId,
+  }) {
+    final currencyFormatter = NumberFormat('#,###');
+    final dateFormatter = DateFormat('yyyy/MM/dd');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.archive_outlined, color: Colors.brown.shade700),
+            const SizedBox(width: 8),
+            Text(
+              'الأرشيف (${filteredArchived.length})',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: TextField(
+              controller: _archiveSearchController,
+              decoration: InputDecoration(
+                hintText: 'بحث في الأرشيف بالاسم، رقم الهاتف، أو المشروع...',
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: _archiveSearchController.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        onPressed: () {
+                          _archiveSearchController.clear();
+                          setState(() {});
+                        },
+                      )
+                    : null,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (filteredArchived.isEmpty)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(48),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.archive_outlined,
+                    size: 48,
+                    color: Colors.brown.shade300,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    archivedCustomers.isEmpty
+                        ? 'لا يوجد عملاء مؤرشفون حالياً'
+                        : 'لا توجد نتائج مطابقة للبحث في الأرشيف',
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: 16),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: filteredArchived.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final customer = filteredArchived[index];
+              final canRestoreThis =
+                  canRestore && customer.salesId == currentUserId;
+              return Card(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            CustomerDetailsScreen(customer: customer),
+                      ),
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            CircleAvatar(
+                              backgroundColor:
+                                  Colors.brown.withValues(alpha: 0.12),
+                              child: Icon(
+                                Icons.archive_outlined,
+                                color: Colors.brown.shade700,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    customer.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    customer.phone,
+                                    textDirection: TextDirection.ltr,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.grey.shade600,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.brown.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: Colors.brown.withValues(alpha: 0.4),
+                                ),
+                              ),
+                              child: Text(
+                                'مؤرشف',
+                                style: TextStyle(
+                                  color: Colors.brown.shade800,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 16,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            Wrap(
+                              spacing: 14,
+                              runSpacing: 4,
+                              children: [
+                                Text(
+                                  '${customer.projectName ?? 'بدون مشروع'} - ${customer.unitName ?? 'بدون وحدة'}',
+                                  style: TextStyle(
+                                    color: Colors.grey.shade700,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                                Text(
+                                  '${currencyFormatter.format(customer.price)} ${AppConstants.currency}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: AppTheme.primaryColor,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                if (customer.archivedAt != null)
+                                  Text(
+                                    'أُرشف: ${dateFormatter.format(customer.archivedAt!.toLocal())}',
+                                    style: TextStyle(
+                                      color: Colors.brown.shade700,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (canRestoreThis)
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.teal.shade700,
+                                  side: BorderSide(color: Colors.teal.shade300),
+                                ),
+                                icon: const Icon(
+                                  Icons.unarchive_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('استرجاع'),
+                                onPressed: () => _restoreCustomer(customer),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
     );
   }
 

@@ -23,6 +23,9 @@ class Customer {
   final DateTime? nextFollowUpAt;
   final String? followUpType;
   final String? followUpNote;
+  final bool isArchived;
+  final DateTime? archivedAt;
+  final String? archivedBy;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -48,6 +51,9 @@ class Customer {
     this.nextFollowUpAt,
     this.followUpType,
     this.followUpNote,
+    this.isArchived = false,
+    this.archivedAt,
+    this.archivedBy,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -114,6 +120,9 @@ class Customer {
       nextFollowUpAt: _asDateTime(data['nextFollowUpAt']),
       followUpType: _asEnum(data['followUpType'], AppConstants.allFollowUpTypes),
       followUpNote: _asOptionalString(data['followUpNote']),
+      isArchived: data['isArchived'] == true,
+      archivedAt: _asDateTime(data['archivedAt']),
+      archivedBy: _asOptionalString(data['archivedBy']),
       createdAt: _asDateTime(data['createdAt']) ?? fallback,
       updatedAt: _asDateTime(data['updatedAt']) ?? fallback,
     );
@@ -160,6 +169,10 @@ class Customer {
         'followUpType': followUpType,
       if (followUpNote != null && followUpNote!.isNotEmpty)
         'followUpNote': followUpNote,
+      'isArchived': isArchived,
+      if (archivedAt != null) 'archivedAt': Timestamp.fromDate(archivedAt!),
+      if (archivedBy != null && archivedBy!.isNotEmpty)
+        'archivedBy': archivedBy,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
     };
@@ -185,11 +198,18 @@ class Customer {
     DateTime? nextFollowUpAt,
     String? followUpType,
     String? followUpNote,
+    bool? isArchived,
+    DateTime? archivedAt,
+    String? archivedBy,
     DateTime? updatedAt,
+    bool clearEmail = false,
+    bool clearProject = false,
+    bool clearUnit = false,
     bool clearNotes = false,
     bool clearLeadSource = false,
     bool clearLostReason = false,
     bool clearFollowUp = false,
+    bool clearArchive = false,
   }) {
     return Customer(
       id: id,
@@ -197,13 +217,13 @@ class Customer {
       name: name ?? this.name,
       phone: phone ?? this.phone,
       phoneNormalized: phoneNormalized ?? this.phoneNormalized,
-      email: email ?? this.email,
+      email: clearEmail ? null : (email ?? this.email),
       salesId: salesId ?? this.salesId,
       status: status ?? this.status,
-      projectId: projectId ?? this.projectId,
-      projectName: projectName ?? this.projectName,
-      unitId: unitId ?? this.unitId,
-      unitName: unitName ?? this.unitName,
+      projectId: clearProject ? null : (projectId ?? this.projectId),
+      projectName: clearProject ? null : (projectName ?? this.projectName),
+      unitId: clearUnit ? null : (unitId ?? this.unitId),
+      unitName: clearUnit ? null : (unitName ?? this.unitName),
       price: price ?? this.price,
       notes: clearNotes ? null : (notes ?? this.notes),
       leadSource: clearLeadSource ? null : (leadSource ?? this.leadSource),
@@ -216,6 +236,9 @@ class Customer {
           clearFollowUp ? null : (nextFollowUpAt ?? this.nextFollowUpAt),
       followUpType: clearFollowUp ? null : (followUpType ?? this.followUpType),
       followUpNote: clearFollowUp ? null : (followUpNote ?? this.followUpNote),
+      isArchived: clearArchive ? false : (isArchived ?? this.isArchived),
+      archivedAt: clearArchive ? null : (archivedAt ?? this.archivedAt),
+      archivedBy: clearArchive ? null : (archivedBy ?? this.archivedBy),
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );

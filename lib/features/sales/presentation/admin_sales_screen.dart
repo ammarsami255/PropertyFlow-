@@ -242,7 +242,9 @@ class _AdminSalesScreenState extends ConsumerState<AdminSalesScreen> {
           final latestCustomers =
               ref.read(adminCustomersProvider).valueOrNull;
           final toReassign = latestCustomers != null
-              ? latestCustomers.where((c) => c.salesId == sales.uid).toList()
+              ? latestCustomers
+                  .where((c) => !c.isArchived && c.salesId == sales.uid)
+                  .toList()
               : assignedCustomers;
           if (toReassign.isNotEmpty) {
             await _openReassignForRep(sales, toReassign);
@@ -330,8 +332,12 @@ class _AdminSalesScreenState extends ConsumerState<AdminSalesScreen> {
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     final sales = salesList[index];
-                    final assignedCustomers =
+                    final repAll =
                         customers.where((c) => c.salesId == sales.uid).toList();
+                    final assignedCustomers =
+                        repAll.where((c) => !c.isArchived).toList();
+                    final archivedCount =
+                        repAll.length - assignedCustomers.length;
                     final assignedCount = assignedCustomers.length;
                     final activeFollowUpCount =
                         assignedCustomers.where((c) => c.hasFollowUp).length;
@@ -381,15 +387,29 @@ class _AdminSalesScreenState extends ConsumerState<AdminSalesScreen> {
                                   textDirection: TextDirection.ltr,
                                   style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
                                 ),
-                                Text(
-                                  activeFollowUpCount > 0
-                                      ? 'العملاء: $assignedCount • متابعات: $activeFollowUpCount'
-                                      : 'العملاء المسندون: $assignedCount',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.blueGrey.shade700,
-                                    fontSize: 13,
-                                  ),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 2,
+                                  children: [
+                                    Text(
+                                      activeFollowUpCount > 0
+                                          ? 'العملاء: $assignedCount • متابعات: $activeFollowUpCount'
+                                          : 'العملاء المسندون: $assignedCount',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.blueGrey.shade700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    if (archivedCount > 0)
+                                      Text(
+                                        '(+ $archivedCount مؤرشف)',
+                                        style: TextStyle(
+                                          color: Colors.brown.shade600,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -454,8 +474,12 @@ class _AdminSalesScreenState extends ConsumerState<AdminSalesScreen> {
                   separatorBuilder: (_, __) => const Divider(),
                   itemBuilder: (context, index) {
                     final sales = salesList[index];
-                    final assignedCustomers =
+                    final repAll =
                         customers.where((c) => c.salesId == sales.uid).toList();
+                    final assignedCustomers =
+                        repAll.where((c) => !c.isArchived).toList();
+                    final archivedCount =
+                        repAll.length - assignedCustomers.length;
                     final assignedCount = assignedCustomers.length;
                     final activeFollowUpCount =
                         assignedCustomers.where((c) => c.hasFollowUp).length;
@@ -517,6 +541,14 @@ class _AdminSalesScreenState extends ConsumerState<AdminSalesScreen> {
                                         style: TextStyle(
                                           fontWeight: FontWeight.w600,
                                           color: Colors.orange.shade800,
+                                        ),
+                                      ),
+                                    if (archivedCount > 0)
+                                      Text(
+                                        '(+ $archivedCount مؤرشف)',
+                                        style: TextStyle(
+                                          color: Colors.brown.shade600,
+                                          fontSize: 12.5,
                                         ),
                                       ),
                                   ],

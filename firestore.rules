@@ -72,6 +72,20 @@ service cloud.firestore {
             && d.followUpType in ['call', 'whatsapp', 'site_visit', 'meeting']);
     }
 
+    function validArchiveState(d) {
+      return !('isArchived' in d)
+        ? ((!('archivedAt' in d) || d.archivedAt == null)
+            && (!('archivedBy' in d) || d.archivedBy == null))
+        : (d.isArchived is bool && (
+            d.isArchived == true
+              ? ('archivedAt' in d && d.archivedAt is timestamp
+                  && 'archivedBy' in d && d.archivedBy is string
+                  && d.archivedBy.size() > 0 && d.archivedBy.size() <= 128)
+              : ((!('archivedAt' in d) || d.archivedAt == null)
+                  && (!('archivedBy' in d) || d.archivedBy == null))
+          ));
+    }
+
     function validCustomerData(d) {
       return d.name is string && d.name.size() > 0 && d.name.size() <= 120
         && d.phone is string && d.phone.size() >= 8 && d.phone.size() <= 30
@@ -93,7 +107,8 @@ service cloud.firestore {
         && optStr(d, 'lostReasonNote', 500)
         && optEnum(d, 'followUpType', ['call', 'whatsapp', 'site_visit', 'meeting'])
         && optStr(d, 'followUpNote', 500)
-        && validFollowUpState(d);
+        && validFollowUpState(d)
+        && validArchiveState(d);
     }
 
     // Users Collection ([SEC-01])
@@ -221,7 +236,64 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesId'])
         && isValidActiveCompanyUser(request.resource.data.salesId, userCompany());
 
-      allow delete: if false;
+      allow delete: if isActive()
+        && resource != null
+        && resource.data.companyId == userCompany()
+        && (isAdmin() || resource.data.salesId == request.auth.uid)
+        && existsAfter(/databases/$(database)/documents/customers/$(resource.data.customerId))
+        && getAfter(/databases/$(database)/documents/customers/$(resource.data.customerId)).data.companyId == userCompany()
+        && getAfter(/databases/$(database)/documents/customers/$(resource.data.customerId)).data.phoneNormalized != resource.data.phoneNormalized;
+    }
+
+    function validPhoneSwap(customerId, req, res) {
+      let regPath = /databases/$(database)/documents/phone_registry/$(res.companyId + '_' + req.phoneNormalized);
+      let reg = getAfter(regPath).data;
+      return req.phoneNormalized != res.phoneNormalized
+        && req.phoneNormalized is string
+        && req.phoneNormalized.matches('^201[0125][0-9]{8}$')
+        && req.salesId == res.salesId
+        && existsAfter(regPath)
+        && reg.customerId == customerId
+        && reg.companyId == res.companyId
+        && reg.phoneNormalized == req.phoneNormalized
+        && reg.salesId == res.salesId;
+    }
+
+    function canUpdateCustomer(customerId) {
+      let u = getUserData();
+      let req = request.resource.data;
+      let res = resource.data;
+      let changed = req.diff(res).affectedKeys();
+      let isAdm = u.role == 'admin';
+      return isAuthenticated()
+        && resource != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && u.isActive == true
+        && res.companyId == u.companyId
+        && (isAdm || res.salesId == request.auth.uid)
+        && changed.hasOnly([
+          'name', 'phone', 'phoneNormalized', 'email', 'salesId', 'status',
+          'projectId', 'projectName', 'unitId', 'unitName', 'price', 'notes',
+          'leadSource', 'leadSourceNote', 'lostReason', 'lostReasonNote',
+          'nextFollowUpAt', 'followUpType', 'followUpNote',
+          'isArchived', 'archivedAt', 'archivedBy', 'updatedAt'
+        ])
+        && req.companyId == res.companyId
+        && req.createdAt == res.createdAt
+        && req.updatedAt == request.time
+        && ((req.phone == res.phone && req.phoneNormalized == res.phoneNormalized)
+            || validPhoneSwap(customerId, req, res))
+        && (req.salesId == res.salesId
+            || (isAdm && isValidActiveCompanyUser(req.salesId, u.companyId)))
+        && validCustomerData(req)
+        && ((req.status == res.status
+              && res.status == 'lost'
+              && !changed.hasAny(['lostReason', 'lostReasonNote']))
+            || validLostReasonState(req))
+        && (!('isArchived' in req)
+            || req.isArchived == res.get('isArchived', false)
+            || req.isArchived != true
+            || (req.archivedAt == request.time && req.archivedBy == request.auth.uid));
     }
 
     // Customers Collection ([SEC-02], [SEC-04], [SEC-07])
@@ -241,7 +313,8 @@ service cloud.firestore {
           'salesId', 'status', 'projectId', 'projectName', 'unitId',
           'unitName', 'price', 'notes', 'leadSource', 'leadSourceNote',
           'lostReason', 'lostReasonNote', 'nextFollowUpAt', 'followUpType',
-          'followUpNote', 'createdAt', 'updatedAt'
+          'followUpNote', 'isArchived', 'archivedAt', 'archivedBy',
+          'createdAt', 'updatedAt'
         ])
         && request.resource.data.companyId == userCompany()
         && request.resource.data.phoneNormalized is string
@@ -253,34 +326,9 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if isActive()
-        && resource != null
-        && resource.data.companyId == userCompany()
-        && (isAdmin() || resource.data.salesId == request.auth.uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'email', 'salesId', 'status', 'projectId',
-          'projectName', 'unitId', 'unitName', 'price', 'notes',
-          'leadSource', 'leadSourceNote', 'lostReason', 'lostReasonNote',
-          'nextFollowUpAt', 'followUpType', 'followUpNote', 'updatedAt'
-        ])
-        && request.resource.data.companyId == resource.data.companyId
-        && request.resource.data.phone == resource.data.phone
-        && request.resource.data.phoneNormalized == resource.data.phoneNormalized
-        && request.resource.data.createdAt == resource.data.createdAt
-        && (request.resource.data.salesId == resource.data.salesId
-            || (isAdmin() && isValidActiveCompanyUser(request.resource.data.salesId, userCompany())))
-        && validCustomerData(request.resource.data)
-        && (
-          // Legacy compatibility: allow reassigning/editing an existing 'lost' customer
-          // that lacks lostReason as long as status stays 'lost' and lostReason fields are untouched
-          (request.resource.data.status == resource.data.status
-            && resource.data.status == 'lost'
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lostReason', 'lostReasonNote']))
-          || validLostReasonState(request.resource.data)
-        )
-        && request.resource.data.updatedAt == request.time;
+      allow update: if canUpdateCustomer(customerId);
 
-      allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
+      allow delete: if false; // Never permanently delete customer records; archive instead
 
       // Append-only Immutable Activity Timeline ([SEC-05], [SEC-12])
       match /activities/{activityId} {
@@ -336,13 +384,14 @@ service cloud.firestore {
               'whatsapp_attempt', 'site_visit', 'meeting',
               'status_change', 'price_change', 'follow_up_scheduled',
               'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated',
-              'reassigned'
+              'reassigned', 'customer_edited', 'archived', 'restored'
             ]) ||
             (request.resource.data.type in [
               'created', 'note', 'call', 'call_attempt', 'whatsapp',
               'whatsapp_attempt', 'site_visit', 'meeting',
               'status_change', 'price_change', 'follow_up_scheduled',
-              'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated'
+              'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated',
+              'customer_edited', 'archived', 'restored'
             ])
           )
           && parentAfter().companyId == userCompany()

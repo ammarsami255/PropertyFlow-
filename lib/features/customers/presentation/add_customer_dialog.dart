@@ -14,15 +14,20 @@ import '../../properties/data/shared_property_repository.dart';
 import '../../properties/domain/property_models.dart';
 import '../../properties/domain/shared_unit_model.dart';
 import '../data/customer_repository.dart';
+import '../domain/customer_model.dart';
 
 class AddCustomerDialog extends ConsumerStatefulWidget {
   /// Kept for backward compatibility; Admin privileges are strictly derived
   /// from the live authenticated user profile (`isAdmin && isActive`).
   final AppUser? adminUser;
 
+  /// When provided, opens the dialog in edit mode for the given customer.
+  final Customer? initialCustomer;
+
   const AddCustomerDialog({
     super.key,
     this.adminUser,
+    this.initialCustomer,
   });
 
   @override
@@ -30,6 +35,9 @@ class AddCustomerDialog extends ConsumerStatefulWidget {
 }
 
 class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
+  static const String _legacyProjectKey = '__legacy_project__';
+  static const String _legacyUnitKey = '__legacy_unit__';
+
   final _formKey = GlobalKey<FormState>();
 
   final _nameController = TextEditingController();
@@ -44,10 +52,20 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
   String? _selectedDeveloper;
   String? _selectedProjectName;
   SharedUnitModel? _selectedSharedUnit;
+  String? _selectedUnitKey;
   Project? _selectedProject;
   Unit? _selectedUnit;
   String _selectedStatus = AppConstants.statusFresh;
   String? _assignedSalesId;
+
+  // Preserved legacy project/unit values in edit mode so unrelated edits
+  // never wipe deleted or local project/unit references.
+  String? _preservedProjectId;
+  String? _preservedProjectName;
+  String? _preservedUnitId;
+  String? _preservedUnitName;
+  bool _keepPreservedProject = false;
+  bool _keepPreservedUnit = false;
 
   // P1 fields
   String? _selectedLeadSource;
@@ -60,10 +78,18 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
   bool _isSubmitting = false;
   String? _errorMessage;
 
+  bool get _isEditMode => widget.initialCustomer != null;
+
+  String _formatPriceForInput(double price) {
+    if (price == price.roundToDouble()) {
+      return price.toInt().toString();
+    }
+    return price.toString();
+  }
+
   @override
   void initState() {
     super.initState();
-    _selectedStatus = AppConstants.statusFresh;
     final now = DateTime.now();
     if (now.hour < 21) {
       _followUpDate = DateTime(now.year, now.month, now.day);
@@ -72,6 +98,54 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       final tomorrow = now.add(const Duration(days: 1));
       _followUpDate = DateTime(tomorrow.year, tomorrow.month, tomorrow.day);
       _followUpTime = const TimeOfDay(hour: 10, minute: 0);
+    }
+
+    final initial = widget.initialCustomer;
+    if (initial != null) {
+      _nameController.text = initial.name;
+      _phoneController.text = initial.phone;
+      _emailController.text = initial.email ?? '';
+      _priceController.text = _formatPriceForInput(initial.price);
+      _notesController.text = initial.notes ?? '';
+      _selectedStatus = AppConstants.allStatuses.contains(initial.status)
+          ? initial.status
+          : AppConstants.statusFresh;
+      _selectedLeadSource = (initial.leadSource != null &&
+              AppConstants.allLeadSources.contains(initial.leadSource))
+          ? initial.leadSource
+          : null;
+      _leadSourceNoteController.text = initial.leadSourceNote ?? '';
+      _selectedLostReason = (initial.lostReason != null &&
+              AppConstants.allLostReasons.contains(initial.lostReason))
+          ? initial.lostReason
+          : null;
+      _lostReasonNoteController.text = initial.lostReasonNote ?? '';
+
+      _preservedProjectId =
+          initial.projectId?.trim().isNotEmpty == true ? initial.projectId!.trim() : null;
+      _preservedProjectName =
+          initial.projectName?.trim().isNotEmpty == true ? initial.projectName!.trim() : null;
+      _preservedUnitId =
+          initial.unitId?.trim().isNotEmpty == true ? initial.unitId!.trim() : null;
+      _preservedUnitName =
+          initial.unitName?.trim().isNotEmpty == true ? initial.unitName!.trim() : null;
+
+      _keepPreservedProject =
+          _preservedProjectId != null || _preservedProjectName != null;
+      _keepPreservedUnit =
+          _preservedUnitId != null || _preservedUnitName != null;
+
+      if (_keepPreservedProject) {
+        _selectedProjectName = _preservedProjectName ?? _legacyProjectKey;
+      }
+      if (_keepPreservedUnit) {
+        _selectedUnitKey = _legacyUnitKey;
+      }
+      if (initial.isArchived) {
+        _errorMessage = AppConstants.msgCannotEditArchived;
+      }
+    } else {
+      _selectedStatus = AppConstants.statusFresh;
     }
   }
 
@@ -160,10 +234,22 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       return;
     }
 
+    final initial = widget.initialCustomer;
+    if (initial != null && initial.isArchived) {
+      setState(() => _errorMessage = AppConstants.msgCannotEditArchived);
+      return;
+    }
+
     // [SEC-16]: Strictly derive Admin privilege from live active profile
     final isAdmin = currentUser.isAdmin && currentUser.isActive;
+    if (initial != null && !isAdmin && initial.salesId != currentUser.uid) {
+      setState(() => _errorMessage = AppConstants.msgLeadReassignedAway);
+      return;
+    }
+
     String salesId = currentUser.uid;
-    if (isAdmin &&
+    if (initial == null &&
+        isAdmin &&
         _assignedSalesId != null &&
         _assignedSalesId != currentUser.uid) {
       final salesList = ref.read(adminSalesListProvider).value ?? const [];
@@ -195,24 +281,57 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     }
 
     final sharedUnits = ref.read(sharedUnitsStreamProvider).value ?? [];
-    final matchingSharedProject = sharedUnits
-        .where((u) => !u.isDeleted && u.projectName.trim() == _selectedProjectName)
-        .firstOrNull;
+    final matchingSharedProject = (_selectedProjectName != null &&
+            _selectedProjectName != _legacyProjectKey)
+        ? sharedUnits
+            .where((u) =>
+                !u.isDeleted && u.projectName.trim() == _selectedProjectName)
+            .firstOrNull
+        : null;
 
-    final pId = _selectedSharedUnit?.sourceProjectId ??
-        matchingSharedProject?.sourceProjectId ??
-        _selectedProject?.id;
-    final pName = _selectedSharedUnit?.projectName ??
-        _selectedProjectName ??
-        _selectedProject?.name;
-    final uId = _selectedSharedUnit?.sourceUnitId ?? _selectedUnit?.id;
-    final uName = _selectedSharedUnit != null
-        ? (_selectedSharedUnit!.developerName.isNotEmpty
-            ? '${_selectedSharedUnit!.developerName} - ${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})'
-            : '${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})')
-        : _selectedUnit?.name;
+    final String? pId;
+    final String? pName;
+    if (_selectedProjectName == null) {
+      pId = null;
+      pName = null;
+    } else if (_isEditMode &&
+        _keepPreservedProject &&
+        (_selectedProjectName == _legacyProjectKey ||
+            _selectedProjectName == _preservedProjectName)) {
+      pId = _preservedProjectId;
+      pName = _preservedProjectName;
+    } else {
+      pId = _selectedSharedUnit?.sourceProjectId ??
+          matchingSharedProject?.sourceProjectId ??
+          _selectedProject?.id;
+      pName = _selectedSharedUnit?.projectName ??
+          (_selectedProjectName == _legacyProjectKey
+              ? null
+              : _selectedProjectName) ??
+          _selectedProject?.name;
+    }
 
-    if (_addInitialFollowUp) {
+    final String? uId;
+    final String? uName;
+    if (_selectedUnitKey == null) {
+      uId = null;
+      uName = null;
+    } else if (_isEditMode &&
+        _keepPreservedUnit &&
+        _selectedUnitKey == _legacyUnitKey) {
+      uId = _preservedUnitId;
+      uName = _preservedUnitName;
+    } else if (_selectedSharedUnit != null) {
+      uId = _selectedSharedUnit!.sourceUnitId;
+      uName = _selectedSharedUnit!.developerName.isNotEmpty
+          ? '${_selectedSharedUnit!.developerName} - ${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})'
+          : '${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})';
+    } else {
+      uId = _selectedUnit?.id;
+      uName = _selectedUnit?.name;
+    }
+
+    if (!_isEditMode && _addInitialFollowUp) {
       final now = DateTime.now();
       final maxAllowed = DateTime(now.year + 5, 12, 31, 23, 59);
       if (_combinedFollowUpDateTime.isAfter(maxAllowed)) {
@@ -221,10 +340,7 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       }
     }
 
-    final actorName = currentUser.name.trim().isNotEmpty
-        ? currentUser.name.trim()
-        : currentUser.email.trim();
-
+    final actorName = CustomerRepository.actorNameFor(currentUser);
     final isLost = _selectedStatus == AppConstants.statusLost;
     final effectiveLeadSource = (_selectedLeadSource != null &&
             AppConstants.allLeadSources.contains(_selectedLeadSource))
@@ -242,6 +358,67 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
 
     try {
       final customerRepo = ref.read(customerRepositoryProvider);
+
+      if (initial != null) {
+        final cleanEmail = _emailController.text.trim();
+        final cleanNotes = _notesController.text.trim();
+        final cleanSourceNote = _leadSourceNoteController.text.trim();
+        final cleanLostNote = _lostReasonNoteController.text.trim();
+        final rawPhone = _phoneController.text.trim();
+        final nextNorm = PhoneUtils.normalizeEgyptianPhone(rawPhone);
+        final phoneChanged =
+            nextNorm != null && nextNorm != initial.phoneNormalized;
+
+        final updated = initial.copyWith(
+          name: _nameController.text.trim(),
+          phone: rawPhone,
+          phoneNormalized: nextNorm ?? initial.phoneNormalized,
+          email: cleanEmail.isEmpty ? null : cleanEmail,
+          clearEmail: cleanEmail.isEmpty,
+          projectId: pId,
+          projectName: pName,
+          clearProject: pId == null && pName == null,
+          unitId: uId,
+          unitName: uName,
+          clearUnit: uId == null && uName == null,
+          price: price,
+          status: _selectedStatus,
+          notes: cleanNotes.isEmpty ? null : cleanNotes,
+          clearNotes: cleanNotes.isEmpty,
+          leadSource: effectiveLeadSource,
+          leadSourceNote:
+              effectiveLeadSource != null && cleanSourceNote.isNotEmpty
+                  ? cleanSourceNote
+                  : null,
+          clearLeadSource: effectiveLeadSource == null,
+          lostReason: isLost ? _selectedLostReason : null,
+          lostReasonNote:
+              isLost && cleanLostNote.isNotEmpty ? cleanLostNote : null,
+          clearLostReason: !isLost,
+        );
+
+        await customerRepo.updateCustomerFull(
+          original: initial,
+          updated: updated,
+          actorId: currentUser.uid,
+          actorName: actorName,
+        );
+
+        if (!mounted) return;
+        Navigator.of(context).pop(true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              phoneChanged
+                  ? AppConstants.msgPhoneUpdated
+                  : AppConstants.msgCustomerUpdated,
+            ),
+            backgroundColor: AppTheme.primaryColor,
+          ),
+        );
+        return;
+      }
+
       await customerRepo.addCustomer(
         companyId: currentUser.companyId,
         salesId: salesId,
@@ -287,7 +464,11 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     } on FirebaseException catch (e) {
       if (!mounted) return;
       if (e.code == 'permission-denied' || e.code == 'unauthenticated') {
-        setState(() => _errorMessage = 'ليست لديك صلاحية لإضافة هذا العميل');
+        setState(
+          () => _errorMessage = _isEditMode
+              ? AppConstants.msgLeadReassignedAway
+              : 'ليست لديك صلاحية لإضافة هذا العميل',
+        );
       } else {
         setState(
           () => _errorMessage = e.message ?? AppConstants.msgGenericError,
@@ -350,6 +531,25 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       }
     }
     final availableProjectNames = projectNamesSet.toList()..sort();
+
+    // Preserve customer's existing project option in edit mode if missing from
+    // currently active shared/local projects (e.g. deleted by developer).
+    String? preservedProjectItemKey;
+    String? preservedProjectDisplayLabel;
+    if (_isEditMode && _keepPreservedProject && effectiveDeveloper == null) {
+      if (_preservedProjectName != null) {
+        if (!availableProjectNames.contains(_preservedProjectName!)) {
+          availableProjectNames.insert(0, _preservedProjectName!);
+          preservedProjectItemKey = _preservedProjectName!;
+          preservedProjectDisplayLabel = '$_preservedProjectName (محفوظ)';
+        }
+      } else if (_preservedProjectId != null) {
+        availableProjectNames.insert(0, _legacyProjectKey);
+        preservedProjectItemKey = _legacyProjectKey;
+        preservedProjectDisplayLabel = 'مشروع محفوظ ($_preservedProjectId)';
+      }
+    }
+
     final effectiveProjectName =
         availableProjectNames.contains(_selectedProjectName)
             ? _selectedProjectName
@@ -369,10 +569,33 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     }).toList()
       ..sort((a, b) => a.unitNumber.compareTo(b.unitNumber));
 
-    final effectiveSharedUnit =
-        availableShared.any((u) => u.id == _selectedSharedUnit?.id)
-            ? availableShared.firstWhere((u) => u.id == _selectedSharedUnit!.id)
-            : null;
+    // Preserve customer's previously saved unit option in edit mode when
+    // missing from activeSharedUnits so editing name/phone never wipes it.
+    final matchingPreservedUnit = (_isEditMode &&
+            _keepPreservedUnit &&
+            _preservedUnitId != null)
+        ? availableShared
+            .where((u) => u.sourceUnitId == _preservedUnitId)
+            .firstOrNull
+        : null;
+    final showLegacyUnitItem = _isEditMode &&
+        _keepPreservedUnit &&
+        _selectedUnitKey == _legacyUnitKey &&
+        matchingPreservedUnit == null;
+    final legacyUnitDisplayLabel = _preservedUnitName != null
+        ? '$_preservedUnitName (محفوظ)'
+        : 'وحدة محفوظة (${_preservedUnitId ?? ''})';
+
+    final String? effectiveUnitKey;
+    if (_selectedUnitKey == _legacyUnitKey && _isEditMode && _keepPreservedUnit) {
+      effectiveUnitKey =
+          matchingPreservedUnit != null ? matchingPreservedUnit.id : _legacyUnitKey;
+    } else if (_selectedUnitKey != null &&
+        availableShared.any((u) => u.id == _selectedUnitKey)) {
+      effectiveUnitKey = _selectedUnitKey;
+    } else {
+      effectiveUnitKey = null;
+    }
 
     // Guard P1 dropdown values ([SEC-16])
     final effectiveStatus = AppConstants.allStatuses.contains(_selectedStatus)
@@ -420,8 +643,11 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
           _selectedDeveloper = dev;
           _selectedProjectName = null;
           _selectedSharedUnit = null;
+          _selectedUnitKey = null;
           _selectedProject = null;
           _selectedUnit = null;
+          _keepPreservedProject = false;
+          _keepPreservedUnit = false;
         });
       },
     );
@@ -435,24 +661,51 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
         prefixIcon: Icon(Icons.apartment_outlined, size: 20),
       ),
       items: [
-        const DropdownMenuItem<String?>(
+        DropdownMenuItem<String?>(
           value: null,
-          child: Text('اختر المشروع', style: TextStyle(color: Colors.grey)),
+          child: Text(
+            _isEditMode ? 'بدون مشروع' : 'اختر المشروع',
+            style: const TextStyle(color: Colors.grey),
+          ),
         ),
         ...availableProjectNames.map((pName) => DropdownMenuItem<String?>(
               value: pName,
-              child: Text(pName, overflow: TextOverflow.ellipsis),
+              child: Text(
+                pName == preservedProjectItemKey &&
+                        preservedProjectDisplayLabel != null
+                    ? preservedProjectDisplayLabel
+                    : pName,
+                overflow: TextOverflow.ellipsis,
+              ),
             )),
       ],
       onChanged: (pName) {
         setState(() {
+          final changedProject = pName != _selectedProjectName;
           _selectedProjectName = pName;
-          _selectedSharedUnit = null;
-          _selectedUnit = null;
-          _selectedProject =
-              availableProjects.where((p) => p.name.trim() == pName).firstOrNull;
+          if (changedProject) {
+            _selectedSharedUnit = null;
+            _selectedUnitKey = null;
+            _selectedUnit = null;
+            _keepPreservedUnit = false;
+          }
+          if (pName == null) {
+            _keepPreservedProject = false;
+            _keepPreservedUnit = false;
+            _selectedProject = null;
+          } else {
+            _keepPreservedProject = _isEditMode &&
+                (pName == _legacyProjectKey ||
+                    (_preservedProjectName != null &&
+                        pName == _preservedProjectName));
+            _selectedProject = availableProjects
+                .where((p) => p.name.trim() == pName)
+                .firstOrNull;
+          }
 
-          if (_selectedDeveloper == null && pName != null) {
+          if (_selectedDeveloper == null &&
+              pName != null &&
+              pName != _legacyProjectKey) {
             final matching = activeSharedUnits
                 .where((u) => u.projectName.trim() == pName)
                 .toList();
@@ -467,21 +720,32 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       },
     );
 
-    final unitField = DropdownButtonFormField<SharedUnitModel?>(
+    final unitField = DropdownButtonFormField<String?>(
       key: ValueKey(
-        'unit_${effectiveDeveloper}_${effectiveProjectName}_${effectiveSharedUnit?.id}',
+        'unit_${effectiveDeveloper}_${effectiveProjectName}_$effectiveUnitKey',
       ),
-      initialValue: effectiveSharedUnit,
+      initialValue: effectiveUnitKey,
       isExpanded: true,
       decoration: const InputDecoration(
         labelText: 'الوحدة (اختياري)',
         prefixIcon: Icon(Icons.meeting_room_outlined, size: 20),
       ),
       items: [
-        const DropdownMenuItem<SharedUnitModel?>(
+        DropdownMenuItem<String?>(
           value: null,
-          child: Text('اختر الوحدة', style: TextStyle(color: Colors.grey)),
+          child: Text(
+            _isEditMode ? 'بدون وحدة' : 'اختر الوحدة',
+            style: const TextStyle(color: Colors.grey),
+          ),
         ),
+        if (showLegacyUnitItem)
+          DropdownMenuItem<String?>(
+            value: _legacyUnitKey,
+            child: Text(
+              legacyUnitDisplayLabel,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ...availableShared.map((u) {
           final devTag = (_selectedDeveloper == null && u.developerName.isNotEmpty)
               ? '${u.developerName} | '
@@ -490,22 +754,36 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
           final areaTag =
               u.area > 0 ? ' (${u.area.toStringAsFixed(0)} م²)' : '';
           final label = '$devTag${u.unitNumber}$typeTag$areaTag';
-          return DropdownMenuItem<SharedUnitModel?>(
-            value: u,
+          return DropdownMenuItem<String?>(
+            value: u.id,
             child: Text(label, overflow: TextOverflow.ellipsis),
           );
         }),
       ],
-      onChanged: (u) {
+      onChanged: (unitKey) {
         setState(() {
-          _selectedSharedUnit = u;
-          if (u != null) {
-            _priceController.text = u.price.toStringAsFixed(0);
-            if (_selectedDeveloper == null && u.developerName.isNotEmpty) {
-              _selectedDeveloper = u.developerName;
-            }
-            if (_selectedProjectName == null && u.projectName.isNotEmpty) {
-              _selectedProjectName = u.projectName;
+          _selectedUnitKey = unitKey;
+          if (unitKey == null) {
+            _selectedSharedUnit = null;
+            _selectedUnit = null;
+            _keepPreservedUnit = false;
+          } else if (unitKey == _legacyUnitKey) {
+            _selectedSharedUnit = null;
+            _keepPreservedUnit = true;
+          } else {
+            final u =
+                availableShared.where((item) => item.id == unitKey).firstOrNull;
+            _selectedSharedUnit = u;
+            _keepPreservedUnit = false;
+            if (u != null) {
+              _priceController.text = u.price.toStringAsFixed(0);
+              if (_selectedDeveloper == null && u.developerName.isNotEmpty) {
+                _selectedDeveloper = u.developerName;
+              }
+              if (_selectedProjectName == null && u.projectName.isNotEmpty) {
+                _selectedProjectName = u.projectName;
+                _keepPreservedProject = false;
+              }
             }
           }
         });
@@ -626,17 +904,21 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                   Row(
                     children: [
                       Icon(
-                        isAdmin
-                            ? Icons.person_add_alt_1
-                            : Icons.add_circle_outline,
+                        _isEditMode
+                            ? Icons.edit_outlined
+                            : (isAdmin
+                                ? Icons.person_add_alt_1
+                                : Icons.add_circle_outline),
                         color: AppTheme.primaryColor,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          isAdmin
-                              ? 'إضافة عميل جديد (Fresh Lead)'
-                              : 'إضافة عميل جديد',
+                          _isEditMode
+                              ? 'تعديل بيانات العميل'
+                              : (isAdmin
+                                  ? 'إضافة عميل جديد (Fresh Lead)'
+                                  : 'إضافة عميل جديد'),
                           style:
                               Theme.of(context).textTheme.titleLarge?.copyWith(
                                     fontWeight: FontWeight.bold,
@@ -762,8 +1044,8 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                   ),
                   const SizedBox(height: 14),
 
-                  // Admin Assign to Sales Dropdown
-                  if (isAdmin && salesListAsync != null) ...[
+                  // Admin Assign to Sales Dropdown (create mode only; reassign uses ReassignLeadDialog)
+                  if (!_isEditMode && isAdmin && salesListAsync != null) ...[
                     salesListAsync.when(
                       data: (salesList) {
                         final activeSales = salesList
@@ -958,7 +1240,8 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                   ],
                   const SizedBox(height: 14),
 
-                  // Optional Initial Follow-up toggle & section
+                  // Optional Initial Follow-up toggle & section (create mode only; FollowUpDialog handles edits)
+                  if (!_isEditMode) ...[
                   Container(
                     decoration: BoxDecoration(
                       color: AppTheme.backgroundColor,
@@ -1103,6 +1386,7 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                     ),
                   ),
                   const SizedBox(height: 14),
+                  ],
 
                   // Notes
                   TextFormField(
@@ -1136,7 +1420,11 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: ElevatedButton(
-                            onPressed: _isSubmitting ? null : _submit,
+                            onPressed: (_isSubmitting ||
+                                    (_isEditMode &&
+                                        widget.initialCustomer!.isArchived))
+                                ? null
+                                : _submit,
                             child: _isSubmitting
                                 ? const SizedBox(
                                     width: 20,
@@ -1146,7 +1434,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                                       color: Colors.white,
                                     ),
                                   )
-                                : const Text('حفظ العميل'),
+                                : Text(
+                                    _isEditMode ? 'حفظ التعديلات' : 'حفظ العميل',
+                                  ),
                           ),
                         ),
                       ],
@@ -1163,7 +1453,11 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                         ),
                         const SizedBox(width: 12),
                         ElevatedButton(
-                          onPressed: _isSubmitting ? null : _submit,
+                          onPressed: (_isSubmitting ||
+                                  (_isEditMode &&
+                                      widget.initialCustomer!.isArchived))
+                              ? null
+                              : _submit,
                           child: _isSubmitting
                               ? const SizedBox(
                                   width: 20,
@@ -1173,7 +1467,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                                     color: Colors.white,
                                   ),
                                 )
-                              : const Text('حفظ العميل'),
+                              : Text(
+                                  _isEditMode ? 'حفظ التعديلات' : 'حفظ العميل',
+                                ),
                         ),
                       ],
                     ),
