@@ -1,0 +1,68 @@
+{
+  "project_info": {
+    "project_number": "826341172440",
+    "project_id": "propertyflow-80a21",
+    "storage_bucket": "propertyflow-80a21.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:826341172440:android:8020ea523f4bdad024a3ad",
+        "android_client_info": {
+          "package_name": "com.propertyflow.propertflow"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "826341172440-egej75nq6mg1qpvp0rtse8m5nggc775g.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAh1QSFCn3kypsshMgmRCbXHNgNlpSgYYY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "826341172440-egej75nq6mg1qpvp0rtse8m5nggc775g.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:826341172440:android:61abec6e35bbc83c24a3ad",
+        "android_client_info": {
+          "package_name": "com.propertyflow.propertyflow_app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "826341172440-egej75nq6mg1qpvp0rtse8m5nggc775g.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAh1QSFCn3kypsshMgmRCbXHNgNlpSgYYY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "826341172440-egej75nq6mg1qpvp0rtse8m5nggc775g.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,209 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // AUTHORITATIVE FIRESTORE SECURITY RULES - SHARED INTEGRATION PROJECT
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasMemberDoc() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+
+    function getMemberData() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveMember() {
+      return hasMemberDoc() && getMemberData().isActive == true;
+    }
+
+    function userCompanyId() {
+      return hasMemberDoc() ? getMemberData().sharedCompanyId : '';
+    }
+
+    function userRole() {
+      return hasMemberDoc() ? getMemberData().role : '';
+    }
+
+    function isPublisher() {
+      return isActiveMember() && (userRole() == 'publisher' || userRole() == 'admin');
+    }
+
+    function isReader() {
+      return isActiveMember() && (userRole() == 'reader' || userRole() == 'publisher' || userRole() == 'admin');
+    }
+
+    function isAdmin() {
+      return isActiveMember() && userRole() == 'admin';
+    }
+
+    function isCanonicalCompanyActive(companyId) {
+      return exists(/databases/$(database)/documents/companies/$(companyId)) &&
+             get(/databases/$(database)/documents/companies/$(companyId)).data.status == 'active';
+    }
+
+    // =========================================================================
+    // STRICT SCHEMA ALLOWLIST & VALIDATION FOR SHARED UNITS
+    // =========================================================================
+
+    // Strict allowlist: Under NO circumstances are image URLs, file URLs, or attachments allowed.
+    function hasOnlyApprovedUnitFields(data) {
+      return data.keys().hasOnly([
+        'companyId',
+        'normalizedCompanyName',
+        'developerName',
+        'developerCode',
+        'sourceProjectId',
+        'sourceUnitId',
+        'projectName',
+        'unitNumber',
+        'unitType',
+        'area',
+        'price',
+        'currency',
+        'unitDetails',
+        'unitStatus',
+        'integrationStatus',
+        'deletedByDeveloper',
+        'createdAt',
+        'updatedAt',
+        'deletedAt'
+      ]);
+    }
+
+    function hasRequiredUnitFields(data) {
+      return data.keys().hasAll([
+        'companyId',
+        'normalizedCompanyName',
+        'developerName',
+        'sourceProjectId',
+        'sourceUnitId',
+        'projectName',
+        'unitNumber',
+        'unitType',
+        'area',
+        'price',
+        'currency',
+        'unitDetails',
+        'unitStatus',
+        'integrationStatus',
+        'deletedByDeveloper',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidUnitTypes(data) {
+      return data.companyId is string &&
+             data.companyId.size() > 0 &&
+             data.companyId.size() <= 100 &&
+             data.sourceUnitId is string &&
+             data.sourceUnitId.size() > 0 &&
+             data.sourceUnitId.size() <= 100 &&
+             data.sourceProjectId is string &&
+             data.sourceProjectId.size() > 0 &&
+             data.sourceProjectId.size() <= 100 &&
+             data.projectName is string &&
+             data.projectName.size() > 0 &&
+             data.projectName.size() <= 200 &&
+             data.unitNumber is string &&
+             data.unitNumber.size() > 0 &&
+             data.unitNumber.size() <= 100 &&
+             data.developerName is string &&
+             data.developerName.size() > 0 &&
+             data.developerName.size() <= 200 &&
+             data.unitType is string &&
+             data.unitType.size() <= 100 &&
+             data.area is number &&
+             data.area > 0 &&
+             data.area <= 100000 &&
+             data.price is number &&
+             data.price > 0 &&
+             data.price <= 1000000000 &&
+             data.currency is string &&
+             data.currency.size() <= 10 &&
+             data.unitDetails is string &&
+             data.unitDetails.size() <= 2000 &&
+             data.unitStatus is string &&
+             data.unitStatus.size() <= 50 &&
+             data.integrationStatus in ['active', 'deleted_by_developer'] &&
+             data.deletedByDeveloper is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // MEMBERS DIRECTORY (/members/{userId})
+    // Immutable to normal clients. Prevents self-privilege escalation.
+    // =========================================================================
+    match /members/{memberId} {
+      allow read: if isAuthenticated() && (request.auth.uid == memberId || isAdmin());
+      allow write: if false; // Must be provisioned by administrator
+    }
+
+    // =========================================================================
+    // CANONICAL COMPANIES (/companies/{companyId})
+    // =========================================================================
+    match /companies/{companyId} {
+      allow read: if true;
+      allow write: if false; // Provisioned by administrator only
+    }
+
+    // =========================================================================
+    // COMPANY MAPPINGS (/company_mappings/{mappingId})
+    // =========================================================================
+    match /company_mappings/{mappingId} {
+      allow read: if true;
+      allow write: if false; // Provisioned and verified by administrator only
+    }
+
+    // =========================================================================
+    // SHARED UNITS COLLECTION (/sharedUnits/{unitDocId})
+    // =========================================================================
+    match /sharedUnits/{unitDocId} {
+      // READ: Allowed for all CRM readers to view public property listings
+      allow read: if true;
+
+      // CREATE: Allowed ONLY for active publishers belonging to that canonical company.
+      // Strictly enforces field allowlist, mandatory types, and initial active state.
+      allow create: if isActiveMember() &&
+                       isPublisher() &&
+                       request.resource.data.companyId == userCompanyId() &&
+                       isCanonicalCompanyActive(userCompanyId()) &&
+                       request.resource.data.deletedByDeveloper == false &&
+                       request.resource.data.integrationStatus == 'active' &&
+                       hasOnlyApprovedUnitFields(request.resource.data) &&
+                       hasRequiredUnitFields(request.resource.data) &&
+                       isValidUnitTypes(request.resource.data);
+
+      // UPDATE: Allowed ONLY for active publishers belonging to that canonical company.
+      // Primary keys (companyId, sourceUnitId, sourceProjectId, createdAt) are strictly immutable.
+      allow update: if isActiveMember() &&
+                       isPublisher() &&
+                       resource.data.companyId == userCompanyId() &&
+                       request.resource.data.companyId == userCompanyId() &&
+                       request.resource.data.sourceUnitId == resource.data.sourceUnitId &&
+                       request.resource.data.sourceProjectId == resource.data.sourceProjectId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       // Once marked deletedByDeveloper by developer, cannot be arbitrarily reverted
+                       (!resource.data.deletedByDeveloper || request.resource.data.deletedByDeveloper == true) &&
+                       hasOnlyApprovedUnitFields(request.resource.data) &&
+                       hasRequiredUnitFields(request.resource.data) &&
+                       isValidUnitTypes(request.resource.data);
+
+      // DELETE: Physical removal is STRICTLY FORBIDDEN to prevent irreversible data loss.
+      // Normal clients cannot delete documents; deletions are represented as soft deletions.
+      allow delete: if false;
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

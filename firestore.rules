@@ -1,0 +1,104 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActive() {
+      return hasUserDoc() && getUserData().isActive == true;
+    }
+
+    function userCompany() {
+      return hasUserDoc() ? getUserData().companyId : '';
+    }
+
+    function isAdmin() {
+      return isActive() && getUserData().role == 'admin';
+    }
+
+    // Users Collection
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (
+        request.auth.uid == userId ||
+        (isAdmin() && resource != null && resource.data.companyId == userCompany())
+      );
+
+      allow create: if isAuthenticated() && (
+        request.auth.uid == userId ||
+        (isAdmin() && request.resource.data.companyId == userCompany())
+      );
+
+      allow update: if isAuthenticated() && (
+        (isAdmin() && resource != null && resource.data.companyId == userCompany()) ||
+        (request.auth.uid == userId && request.resource.data.companyId == resource.data.companyId)
+      );
+
+      allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
+    }
+
+    // Companies Collection
+    match /companies/{companyId} {
+      allow create: if isAuthenticated();
+      allow read: if isAuthenticated() && (!hasUserDoc() || userCompany() == companyId);
+      allow update, delete: if isAdmin() && userCompany() == companyId;
+    }
+
+    // Company Registry
+    match /company_registry/{registryName} {
+      allow read: if true;
+      allow write: if isAuthenticated();
+    }
+
+    // Projects Collection
+    match /projects/{projectId} {
+      allow read: if isActive() && (resource == null || resource.data.companyId == userCompany());
+      allow write: if isAdmin() && request.resource.data.companyId == userCompany();
+    }
+
+    // Units Collection
+    match /units/{unitId} {
+      allow read: if isActive() && (resource == null || resource.data.companyId == userCompany());
+      allow write: if isAdmin() && request.resource.data.companyId == userCompany();
+    }
+
+    // Phone Registry: Deterministic {companyId}_{phoneNormalized}
+    match /phone_registry/{registryId} {
+      allow get: if isActive() && (resource == null || resource.data.companyId == userCompany());
+      allow list: if isAdmin();
+      allow create: if isActive() && request.resource.data.companyId == userCompany();
+      allow update, delete: if isAdmin() && resource.data.companyId == userCompany();
+    }
+
+    // Customers Collection
+    match /customers/{customerId} {
+      allow get: if isActive() && (
+        resource == null ||
+        (resource.data.companyId == userCompany() && (isAdmin() || resource.data.salesId == request.auth.uid))
+      );
+
+      allow list: if isAdmin();
+      allow list: if isActive() && resource.data.companyId == userCompany() && resource.data.salesId == request.auth.uid;
+
+      allow create: if isActive() && request.resource.data.companyId == userCompany() && (
+        isAdmin() || request.resource.data.salesId == request.auth.uid
+      );
+
+      allow update: if isActive() && resource != null && resource.data.companyId == userCompany() && (
+        isAdmin() || resource.data.salesId == request.auth.uid
+      );
+
+      allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
+    }
+  }
+}
