@@ -177,14 +177,29 @@ class CustomerRepository {
     return '${price.toStringAsFixed(2)} ${AppConstants.currency}';
   }
 
+  /// Returns a trimmed, clamped actor display name matching Firestore rules
+  /// (`matchesActorName`, [NEW-01]). Falls back to email if `name` is blank.
+  static String actorNameFor(AppUser user) {
+    final trimmedName = user.name.trim();
+    final raw = trimmedName.isNotEmpty ? trimmedName : user.email.trim();
+    return clampText(raw, AppConstants.maxActorNameLength);
+  }
+
   /// Builds a targeted update map that NEVER overwrites immutable fields
   /// (`companyId`, `phone`, `phoneNormalized`, `salesId`, `createdAt`) or
   /// follow-up fields, sets `updatedAt` to serverTimestamp, and uses
   /// `FieldValue.delete()` when clearing nullable fields ([SEC-09], [SEC-10]).
+  ///
+  /// When [baseline] is the user's edit-session snapshot (`original`), only
+  /// fields changed relative to [baseline] are written so concurrent edits to
+  /// other fields on [current] are never reverted ([NEW-05]). `status`,
+  /// `lostReason`, and `lostReasonNote` are treated as a coupled group so
+  /// `validLostReasonState` invariants hold across concurrent status edits.
   @visibleForTesting
   static Map<String, dynamic> buildSafeUpdateMap({
     required Customer updated,
     Customer? baseline,
+    Customer? current,
   }) {
     final cleanStatus = updated.status;
     validateStatus(cleanStatus);
@@ -238,9 +253,6 @@ class CustomerRepository {
       map[key] = next ?? FieldValue.delete();
     }
 
-    if (baseline == null || updated.status != baseline.status) {
-      map['status'] = cleanStatus;
-    }
     if (baseline == null || updated.price != baseline.price) {
       map['price'] = updated.price;
     }
@@ -251,28 +263,61 @@ class CustomerRepository {
     putStringOrDelete('projectName', cleanProjectName, baseline?.projectName);
     putStringOrDelete('unitId', cleanUnitId, baseline?.unitId);
     putStringOrDelete('unitName', cleanUnitName, baseline?.unitName);
-    putStringOrDelete('leadSource', cleanLeadSource, baseline?.leadSource);
-    putStringOrDelete(
-      'leadSourceNote',
-      cleanLeadSourceNote,
-      baseline?.leadSourceNote,
-    );
 
-    if (cleanStatus != AppConstants.statusLost) {
-      if (baseline == null ||
-          baseline.lostReason != null ||
-          baseline.lostReasonNote != null ||
-          baseline.status == AppConstants.statusLost) {
-        map['lostReason'] = FieldValue.delete();
-        map['lostReasonNote'] = FieldValue.delete();
+    // Couple leadSource + leadSourceNote when leadSource is cleared
+    final prevLeadSource = baseline?.leadSource;
+    final prevLeadSourceNote = baseline?.leadSourceNote;
+    if (baseline == null ||
+        cleanLeadSource != prevLeadSource ||
+        cleanLeadSourceNote != prevLeadSourceNote) {
+      if (cleanLeadSource == null) {
+        map['leadSource'] = FieldValue.delete();
+        map['leadSourceNote'] = FieldValue.delete();
+      } else {
+        if (baseline == null || cleanLeadSource != prevLeadSource) {
+          map['leadSource'] = cleanLeadSource;
+        }
+        if (baseline == null || cleanLeadSourceNote != prevLeadSourceNote) {
+          map['leadSourceNote'] = cleanLeadSourceNote ?? FieldValue.delete();
+        }
       }
-    } else {
-      putStringOrDelete('lostReason', cleanLostReason, baseline?.lostReason);
-      putStringOrDelete(
-        'lostReasonNote',
-        cleanLostReasonNote,
-        baseline?.lostReasonNote,
-      );
+    }
+
+    // Couple status + lostReason + lostReasonNote so concurrent edits cannot
+    // violate Firestore's validLostReasonState rule ([NEW-05]).
+    final statusChanged = baseline == null || cleanStatus != baseline.status;
+    final prevLostReason = baseline?.lostReason;
+    final prevLostReasonNote = baseline?.lostReasonNote;
+    final lostFieldsChanged = baseline == null ||
+        cleanLostReason != prevLostReason ||
+        cleanLostReasonNote != prevLostReasonNote;
+
+    if (statusChanged) {
+      map['status'] = cleanStatus;
+      if (cleanStatus != AppConstants.statusLost) {
+        if (baseline == null ||
+            current?.lostReason != null ||
+            current?.lostReasonNote != null ||
+            baseline.lostReason != null ||
+            baseline.lostReasonNote != null ||
+            baseline.status == AppConstants.statusLost ||
+            current?.status == AppConstants.statusLost) {
+          map['lostReason'] = FieldValue.delete();
+          map['lostReasonNote'] = FieldValue.delete();
+        }
+      } else {
+        map['lostReason'] = cleanLostReason ?? FieldValue.delete();
+        map['lostReasonNote'] = cleanLostReasonNote ?? FieldValue.delete();
+      }
+    } else if (cleanStatus == AppConstants.statusLost && lostFieldsChanged) {
+      // Keep status coupled as 'lost' in case another user moved `current` away
+      map['status'] = AppConstants.statusLost;
+      map['lostReason'] = cleanLostReason ?? FieldValue.delete();
+      map['lostReasonNote'] = cleanLostReasonNote ?? FieldValue.delete();
+    } else if (cleanStatus != AppConstants.statusLost &&
+        (baseline.lostReason != null || baseline.lostReasonNote != null)) {
+      map['lostReason'] = FieldValue.delete();
+      map['lostReasonNote'] = FieldValue.delete();
     }
 
     return map;
@@ -650,12 +695,14 @@ class CustomerRepository {
 
       final updateMap = buildSafeUpdateMap(
         updated: updated,
-        baseline: current,
+        baseline: original,
+        current: current,
       );
       transaction.update(customerRef, updateMap);
 
-      // Append automatic immutable activities for tracked changes
-      if (updated.status != current.status) {
+      // Append automatic immutable activities only for fields actually written,
+      // deriving oldValue from live `current` ([NEW-05], [NEW-07]).
+      if (updateMap.containsKey('status') && updated.status != current.status) {
         final actRef = _activitiesCol(current.id).doc();
         final oldLabel = AppConstants.statusLabel(current.status);
         final newLabel = AppConstants.statusLabel(updated.status);
@@ -675,7 +722,7 @@ class CustomerRepository {
         );
       }
 
-      if (updated.price != current.price) {
+      if (updateMap.containsKey('price') && updated.price != current.price) {
         final actRef = _activitiesCol(current.id).doc();
         final oldPrice = _formatPrice(current.price);
         final newPrice = _formatPrice(updated.price);
@@ -695,9 +742,16 @@ class CustomerRepository {
         );
       }
 
-      final cleanLostReason = updated.status == AppConstants.statusLost
-          ? updated.lostReason
-          : null;
+      final isLegacyLostUntouched = original.status == AppConstants.statusLost &&
+          updated.status == AppConstants.statusLost &&
+          updated.lostReason == original.lostReason &&
+          updated.lostReasonNote == original.lostReasonNote &&
+          (updated.lostReason == null || updated.lostReason!.isEmpty);
+      final cleanLostReason = validateLostReason(
+        status: updated.status,
+        lostReason: updated.lostReason,
+        requireWhenLost: !isLegacyLostUntouched,
+      );
       final cleanLostReasonNote = updated.status == AppConstants.statusLost
           ? normalizeOptionalText(
               updated.lostReasonNote,
@@ -706,6 +760,8 @@ class CustomerRepository {
           : null;
 
       if (updated.status == AppConstants.statusLost &&
+          (updateMap.containsKey('lostReason') ||
+              updateMap.containsKey('lostReasonNote')) &&
           (cleanLostReason != current.lostReason ||
               cleanLostReasonNote != current.lostReasonNote)) {
         final actRef = _activitiesCol(current.id).doc();
@@ -737,7 +793,9 @@ class CustomerRepository {
         updated.notes,
         AppConstants.maxCustomerNotesLength,
       );
-      if (cleanNotes != null && cleanNotes != current.notes) {
+      if (updateMap.containsKey('notes') &&
+          cleanNotes != null &&
+          cleanNotes != current.notes) {
         final actRef = _activitiesCol(current.id).doc();
         final preview = clampText(cleanNotes, 140);
         transaction.set(
@@ -1089,7 +1147,7 @@ class CustomerRepository {
   }
 
   /// Bulk reassigns leads in chunks of [AppConstants.maxBulkReassignBatchSize]
-  /// (`12`) to stay safely under Firestore Security Rules' 20-call uncached
+  /// (`8`) to stay safely under Firestore Security Rules' 20-call uncached
   /// lookup cap ([SEC-08]). Handles missing/invalid legacy `phone_registry`
   /// docs gracefully ([SEC-11]) and reports partial outcomes accurately.
   Future<BulkReassignResult> reassignCustomersBulk({
@@ -1184,7 +1242,7 @@ class CustomerRepository {
       }),
     );
 
-    // Chunk into safe batches of AppConstants.maxBulkReassignBatchSize (12)
+    // Chunk into safe batches of AppConstants.maxBulkReassignBatchSize (8)
     final chunks = chunkList(eligible, AppConstants.maxBulkReassignBatchSize);
     for (var chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
       final chunk = chunks[chunkIndex];

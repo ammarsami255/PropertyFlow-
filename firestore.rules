@@ -131,8 +131,8 @@ service cloud.firestore {
           && resource.data.role == 'sales'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'name'])
           && request.resource.data.isActive is bool
-          && request.resource.data.name is string
-          && request.resource.data.name.size() <= 120)
+          && (!('name' in request.resource.data.diff(resource.data).affectedKeys())
+              || (request.resource.data.name is string && request.resource.data.name.size() <= 120)))
       );
 
       allow delete: if false; // Deactivate via isActive=false; preserves audit/lead history
@@ -184,7 +184,10 @@ service cloud.firestore {
     // Phone Registry: Deterministic {companyId}_{phoneNormalized} ([SEC-03], [SEC-06])
     match /phone_registry/{registryId} {
       function isOwnCompanyRegistryId(id, cid) {
-        return cid.size() > 0 && id.size() > cid.size() + 1 && id[0:cid.size() + 1] == cid + '_';
+        return cid.size() > 0
+          && id.size() == cid.size() + 13
+          && id[0:cid.size() + 1] == cid + '_'
+          && id[cid.size() + 1:id.size()].matches('^201[0125][0-9]{8}$');
       }
 
       allow get: if isActive()
@@ -255,12 +258,13 @@ service cloud.firestore {
         && resource.data.companyId == userCompany()
         && (isAdmin() || resource.data.salesId == request.auth.uid)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'phone', 'email', 'salesId', 'status', 'projectId',
+          'name', 'email', 'salesId', 'status', 'projectId',
           'projectName', 'unitId', 'unitName', 'price', 'notes',
           'leadSource', 'leadSourceNote', 'lostReason', 'lostReasonNote',
           'nextFollowUpAt', 'followUpType', 'followUpNote', 'updatedAt'
         ])
         && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.phone == resource.data.phone
         && request.resource.data.phoneNormalized == resource.data.phoneNormalized
         && request.resource.data.createdAt == resource.data.createdAt
         && (request.resource.data.salesId == resource.data.salesId
@@ -294,8 +298,10 @@ service cloud.firestore {
 
         function matchesActorName(name) {
           let u = getUserData();
-          return name is string && name.size() > 0 && name.size() <= 120
-            && (name == u.name || (u.name == '' && name == u.email));
+          let uName = (u.name is string) ? u.name.trim() : '';
+          let uEmail = (u.email is string) ? u.email.trim() : '';
+          return name is string && name.trim().size() > 0 && name.size() <= 120
+            && (name.trim() == uName || (uName == '' && name.trim() == uEmail));
         }
 
         allow read: if isActive()

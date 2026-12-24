@@ -1,6 +1,8 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/phone_utils.dart';
@@ -14,8 +16,8 @@ import '../../properties/domain/shared_unit_model.dart';
 import '../data/customer_repository.dart';
 
 class AddCustomerDialog extends ConsumerStatefulWidget {
-  /// If provided, this is an Admin creating/assigning a lead.
-  /// If null, this is Sales adding their own customer.
+  /// Kept for backward compatibility; Admin privileges are strictly derived
+  /// from the live authenticated user profile (`isAdmin && isActive`).
   final AppUser? adminUser;
 
   const AddCustomerDialog({
@@ -35,6 +37,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
   final _emailController = TextEditingController();
   final _priceController = TextEditingController();
   final _notesController = TextEditingController();
+  final _leadSourceNoteController = TextEditingController();
+  final _lostReasonNoteController = TextEditingController();
+  final _followUpNoteController = TextEditingController();
 
   String? _selectedDeveloper;
   String? _selectedProjectName;
@@ -44,15 +49,29 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
   String _selectedStatus = AppConstants.statusFresh;
   String? _assignedSalesId;
 
+  // P1 fields
+  String? _selectedLeadSource;
+  String? _selectedLostReason;
+  bool _addInitialFollowUp = false;
+  late DateTime _followUpDate;
+  late TimeOfDay _followUpTime;
+  String _selectedFollowUpType = AppConstants.followUpCall;
+
   bool _isSubmitting = false;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    // If admin is adding a fresh lead, default status is fresh
-    if (widget.adminUser != null) {
-      _selectedStatus = AppConstants.statusFresh;
+    _selectedStatus = AppConstants.statusFresh;
+    final now = DateTime.now();
+    if (now.hour < 21) {
+      _followUpDate = DateTime(now.year, now.month, now.day);
+      _followUpTime = TimeOfDay(hour: now.hour + 1, minute: 0);
+    } else {
+      final tomorrow = now.add(const Duration(days: 1));
+      _followUpDate = DateTime(tomorrow.year, tomorrow.month, tomorrow.day);
+      _followUpTime = const TimeOfDay(hour: 10, minute: 0);
     }
   }
 
@@ -63,34 +82,158 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     _emailController.dispose();
     _priceController.dispose();
     _notesController.dispose();
+    _leadSourceNoteController.dispose();
+    _lostReasonNoteController.dispose();
+    _followUpNoteController.dispose();
     super.dispose();
+  }
+
+  DateTime get _combinedFollowUpDateTime => DateTime(
+        _followUpDate.year,
+        _followUpDate.month,
+        _followUpDate.day,
+        _followUpTime.hour,
+        _followUpTime.minute,
+      );
+
+  double? _parseValidPrice(String raw) {
+    final cleaned = raw.replaceAll(',', '').trim();
+    if (cleaned.isEmpty) return null;
+    final parsed = double.tryParse(cleaned);
+    if (parsed == null ||
+        !parsed.isFinite ||
+        parsed < 0 ||
+        parsed > AppConstants.maxCustomerPrice) {
+      return null;
+    }
+    return parsed;
+  }
+
+  String _formatTime(TimeOfDay time) {
+    final dummy = DateTime(2000, 1, 1, time.hour, time.minute);
+    return DateFormat('hh:mm a').format(dummy);
+  }
+
+  Future<void> _pickFollowUpDate() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final firstDate = _followUpDate.isBefore(today) ? _followUpDate : today;
+    final lastDate = DateTime(now.year + 5, 12, 31);
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _followUpDate.isAfter(lastDate) ? lastDate : _followUpDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      builder: (context, child) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _followUpDate = DateTime(picked.year, picked.month, picked.day);
+      });
+    }
+  }
+
+  Future<void> _pickFollowUpTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _followUpTime,
+      builder: (context, child) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _followUpTime = picked);
+    }
   }
 
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
 
     final currentUser = ref.read(currentUserProfileProvider).value;
-    if (currentUser == null) return;
+    if (currentUser == null || !currentUser.isActive) {
+      setState(() => _errorMessage = AppConstants.msgAccountDisabled);
+      return;
+    }
 
-    final isAdmin = widget.adminUser != null || currentUser.isAdmin;
-    final salesId = isAdmin ? (_assignedSalesId ?? currentUser.uid) : currentUser.uid;
+    // [SEC-16]: Strictly derive Admin privilege from live active profile
+    final isAdmin = currentUser.isAdmin && currentUser.isActive;
+    String salesId = currentUser.uid;
+    if (isAdmin &&
+        _assignedSalesId != null &&
+        _assignedSalesId != currentUser.uid) {
+      final salesList = ref.read(adminSalesListProvider).value ?? const [];
+      final isStillActive = salesList.any(
+        (s) => s.uid == _assignedSalesId && s.isActive,
+      );
+      if (!isStillActive) {
+        setState(() {
+          _assignedSalesId = null;
+          _errorMessage = AppConstants.msgInvalidTargetSales;
+        });
+        return;
+      }
+      salesId = _assignedSalesId!;
+    }
 
-    final rawPrice = _priceController.text.replaceAll(',', '').trim();
-    final price = double.tryParse(rawPrice) ?? 0.0;
+    // [SEC-07] & [SEC-12]: Strict finite numeric price validation (no silent 0.0)
+    final price = _parseValidPrice(_priceController.text);
+    if (price == null) {
+      setState(() => _errorMessage = AppConstants.msgInvalidPrice);
+      return;
+    }
+
+    if (_selectedStatus == AppConstants.statusLost &&
+        (_selectedLostReason == null ||
+            !AppConstants.allLostReasons.contains(_selectedLostReason))) {
+      setState(() => _errorMessage = AppConstants.msgLostReasonRequired);
+      return;
+    }
 
     final sharedUnits = ref.read(sharedUnitsStreamProvider).value ?? [];
     final matchingSharedProject = sharedUnits
         .where((u) => !u.isDeleted && u.projectName.trim() == _selectedProjectName)
         .firstOrNull;
 
-    final pId = _selectedSharedUnit?.sourceProjectId ?? matchingSharedProject?.sourceProjectId ?? _selectedProject?.id;
-    final pName = _selectedSharedUnit?.projectName ?? _selectedProjectName ?? _selectedProject?.name;
+    final pId = _selectedSharedUnit?.sourceProjectId ??
+        matchingSharedProject?.sourceProjectId ??
+        _selectedProject?.id;
+    final pName = _selectedSharedUnit?.projectName ??
+        _selectedProjectName ??
+        _selectedProject?.name;
     final uId = _selectedSharedUnit?.sourceUnitId ?? _selectedUnit?.id;
     final uName = _selectedSharedUnit != null
         ? (_selectedSharedUnit!.developerName.isNotEmpty
             ? '${_selectedSharedUnit!.developerName} - ${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})'
             : '${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})')
         : _selectedUnit?.name;
+
+    if (_addInitialFollowUp) {
+      final now = DateTime.now();
+      final maxAllowed = DateTime(now.year + 5, 12, 31, 23, 59);
+      if (_combinedFollowUpDateTime.isAfter(maxAllowed)) {
+        setState(() => _errorMessage = AppConstants.msgInvalidFollowUpDate);
+        return;
+      }
+    }
+
+    final actorName = currentUser.name.trim().isNotEmpty
+        ? currentUser.name.trim()
+        : currentUser.email.trim();
+
+    final isLost = _selectedStatus == AppConstants.statusLost;
+    final effectiveLeadSource = (_selectedLeadSource != null &&
+            AppConstants.allLeadSources.contains(_selectedLeadSource))
+        ? _selectedLeadSource
+        : null;
+    final effectiveFollowUpType =
+        AppConstants.allFollowUpTypes.contains(_selectedFollowUpType)
+            ? _selectedFollowUpType
+            : AppConstants.followUpCall;
 
     setState(() {
       _isSubmitting = true;
@@ -113,6 +256,18 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
         unitName: uName,
         price: price,
         notes: _notesController.text,
+        leadSource: effectiveLeadSource,
+        leadSourceNote: effectiveLeadSource != null
+            ? _leadSourceNoteController.text
+            : null,
+        lostReason: isLost ? _selectedLostReason : null,
+        lostReasonNote: isLost ? _lostReasonNoteController.text : null,
+        nextFollowUpAt: _addInitialFollowUp ? _combinedFollowUpDateTime : null,
+        followUpType: _addInitialFollowUp ? effectiveFollowUpType : null,
+        followUpNote:
+            _addInitialFollowUp ? _followUpNoteController.text : null,
+        actorId: currentUser.uid,
+        actorName: actorName,
       );
 
       if (!mounted) return;
@@ -124,13 +279,25 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
         ),
       );
     } on DuplicatePhoneException catch (e) {
+      if (!mounted) return;
       setState(() => _errorMessage = e.message);
     } on FormatException catch (e) {
+      if (!mounted) return;
       setState(() => _errorMessage = e.message);
     } on FirebaseException catch (e) {
-      setState(() => _errorMessage = e.message ?? AppConstants.msgGenericError);
+      if (!mounted) return;
+      if (e.code == 'permission-denied' || e.code == 'unauthenticated') {
+        setState(() => _errorMessage = 'ليست لديك صلاحية لإضافة هذا العميل');
+      } else {
+        setState(
+          () => _errorMessage = e.message ?? AppConstants.msgGenericError,
+        );
+      }
     } catch (e) {
-      setState(() => _errorMessage = e.toString().replaceFirst('Exception: ', ''));
+      if (!mounted) return;
+      setState(
+        () => _errorMessage = e.toString().replaceFirst('Exception: ', ''),
+      );
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
@@ -141,7 +308,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
   @override
   Widget build(BuildContext context) {
     final currentUser = ref.watch(currentUserProfileProvider).value;
-    final isAdmin = widget.adminUser != null || (currentUser?.isAdmin ?? false);
+    // [SEC-16]: Never trust widget.adminUser alone for authorization
+    final isAdmin =
+        currentUser != null && currentUser.isAdmin && currentUser.isActive;
 
     final projectsAsync = ref.watch(projectsProvider);
     final sharedUnitsAsync = ref.watch(sharedUnitsStreamProvider);
@@ -158,12 +327,16 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
         .toSet()
         .toList()
       ..sort();
-    final effectiveDeveloper = availableDevelopers.contains(_selectedDeveloper) ? _selectedDeveloper : null;
+    final effectiveDeveloper =
+        availableDevelopers.contains(_selectedDeveloper)
+            ? _selectedDeveloper
+            : null;
 
     // 2. Available Projects (from shared units for selected developer + local projects)
     final Set<String> projectNamesSet = {};
     for (final u in activeSharedUnits) {
-      if (effectiveDeveloper == null || u.developerName.trim() == effectiveDeveloper) {
+      if (effectiveDeveloper == null ||
+          u.developerName.trim() == effectiveDeveloper) {
         if (u.projectName.trim().isNotEmpty) {
           projectNamesSet.add(u.projectName.trim());
         }
@@ -177,28 +350,53 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       }
     }
     final availableProjectNames = projectNamesSet.toList()..sort();
-    final effectiveProjectName = availableProjectNames.contains(_selectedProjectName) ? _selectedProjectName : null;
+    final effectiveProjectName =
+        availableProjectNames.contains(_selectedProjectName)
+            ? _selectedProjectName
+            : null;
 
     // 3. Filtered Units for selected project & developer
     final availableShared = activeSharedUnits.where((u) {
-      if (effectiveDeveloper != null && u.developerName.trim() != effectiveDeveloper) {
+      if (effectiveDeveloper != null &&
+          u.developerName.trim() != effectiveDeveloper) {
         return false;
       }
-      if (effectiveProjectName != null && u.projectName.trim() != effectiveProjectName) {
+      if (effectiveProjectName != null &&
+          u.projectName.trim() != effectiveProjectName) {
         return false;
       }
       return true;
     }).toList()
       ..sort((a, b) => a.unitNumber.compareTo(b.unitNumber));
 
-    final effectiveSharedUnit = availableShared.any((u) => u.id == _selectedSharedUnit?.id)
-        ? availableShared.firstWhere((u) => u.id == _selectedSharedUnit!.id)
+    final effectiveSharedUnit =
+        availableShared.any((u) => u.id == _selectedSharedUnit?.id)
+            ? availableShared.firstWhere((u) => u.id == _selectedSharedUnit!.id)
+            : null;
+
+    // Guard P1 dropdown values ([SEC-16])
+    final effectiveStatus = AppConstants.allStatuses.contains(_selectedStatus)
+        ? _selectedStatus
+        : AppConstants.statusFresh;
+    final effectiveLeadSource = (_selectedLeadSource != null &&
+            AppConstants.allLeadSources.contains(_selectedLeadSource))
+        ? _selectedLeadSource
         : null;
+    final effectiveLostReason = (_selectedLostReason != null &&
+            AppConstants.allLostReasons.contains(_selectedLostReason))
+        ? _selectedLostReason
+        : null;
+    final effectiveFollowUpType =
+        AppConstants.allFollowUpTypes.contains(_selectedFollowUpType)
+            ? _selectedFollowUpType
+            : AppConstants.followUpCall;
 
     final isMobile = context.isMobile;
+    final isLost = effectiveStatus == AppConstants.statusLost;
 
     final developerField = DropdownButtonFormField<String?>(
-      value: effectiveDeveloper,
+      key: ValueKey('dev_$effectiveDeveloper'),
+      initialValue: effectiveDeveloper,
       isExpanded: true,
       decoration: const InputDecoration(
         labelText: 'المطور العقاري (اختياري)',
@@ -207,7 +405,10 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       items: [
         const DropdownMenuItem<String?>(
           value: null,
-          child: Text('الكل (جميع المطورين)', style: TextStyle(color: Colors.grey)),
+          child: Text(
+            'الكل (جميع المطورين)',
+            style: TextStyle(color: Colors.grey),
+          ),
         ),
         ...availableDevelopers.map((dev) => DropdownMenuItem<String?>(
               value: dev,
@@ -226,7 +427,8 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     );
 
     final projectField = DropdownButtonFormField<String?>(
-      value: effectiveProjectName,
+      key: ValueKey('proj_${effectiveDeveloper}_$effectiveProjectName'),
+      initialValue: effectiveProjectName,
       isExpanded: true,
       decoration: const InputDecoration(
         labelText: 'المشروع (اختياري)',
@@ -247,11 +449,17 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
           _selectedProjectName = pName;
           _selectedSharedUnit = null;
           _selectedUnit = null;
-          _selectedProject = availableProjects.where((p) => p.name.trim() == pName).firstOrNull;
+          _selectedProject =
+              availableProjects.where((p) => p.name.trim() == pName).firstOrNull;
 
           if (_selectedDeveloper == null && pName != null) {
-            final matching = activeSharedUnits.where((u) => u.projectName.trim() == pName).toList();
-            if (matching.isNotEmpty && matching.every((u) => u.developerName == matching.first.developerName)) {
+            final matching = activeSharedUnits
+                .where((u) => u.projectName.trim() == pName)
+                .toList();
+            if (matching.isNotEmpty &&
+                matching.every(
+                  (u) => u.developerName == matching.first.developerName,
+                )) {
               _selectedDeveloper = matching.first.developerName;
             }
           }
@@ -260,7 +468,10 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     );
 
     final unitField = DropdownButtonFormField<SharedUnitModel?>(
-      value: effectiveSharedUnit,
+      key: ValueKey(
+        'unit_${effectiveDeveloper}_${effectiveProjectName}_${effectiveSharedUnit?.id}',
+      ),
+      initialValue: effectiveSharedUnit,
       isExpanded: true,
       decoration: const InputDecoration(
         labelText: 'الوحدة (اختياري)',
@@ -272,9 +483,12 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
           child: Text('اختر الوحدة', style: TextStyle(color: Colors.grey)),
         ),
         ...availableShared.map((u) {
-          final devTag = (_selectedDeveloper == null && u.developerName.isNotEmpty) ? '${u.developerName} | ' : '';
+          final devTag = (_selectedDeveloper == null && u.developerName.isNotEmpty)
+              ? '${u.developerName} | '
+              : '';
           final typeTag = u.unitType.isNotEmpty ? ' - ${u.unitType}' : '';
-          final areaTag = u.area > 0 ? ' (${u.area.toStringAsFixed(0)} م²)' : '';
+          final areaTag =
+              u.area > 0 ? ' (${u.area.toStringAsFixed(0)} م²)' : '';
           final label = '$devTag${u.unitNumber}$typeTag$areaTag';
           return DropdownMenuItem<SharedUnitModel?>(
             value: u,
@@ -300,7 +514,7 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
 
     final priceField = TextFormField(
       controller: _priceController,
-      keyboardType: TextInputType.number,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: const InputDecoration(
         labelText: 'السعر المعروض (${AppConstants.currency}) *',
         prefixIcon: Icon(Icons.attach_money, size: 20),
@@ -309,12 +523,17 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
         if (val == null || val.trim().isEmpty) {
           return AppConstants.msgRequiredField;
         }
+        if (_parseValidPrice(val) == null) {
+          return AppConstants.msgInvalidPrice;
+        }
         return null;
       },
     );
 
     final statusField = DropdownButtonFormField<String>(
-      value: _selectedStatus,
+      key: ValueKey('status_$effectiveStatus'),
+      initialValue: effectiveStatus,
+      isExpanded: true,
       decoration: const InputDecoration(
         labelText: 'حالة العميل',
         prefixIcon: Icon(Icons.flag_outlined, size: 20),
@@ -322,11 +541,65 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       items: AppConstants.allStatuses
           .map((st) => DropdownMenuItem(
                 value: st,
-                child: Text(AppConstants.statusLabel(st)),
+                child: Text(
+                  AppConstants.statusLabel(st),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ))
           .toList(),
       onChanged: (st) {
-        if (st != null) setState(() => _selectedStatus = st);
+        if (st != null) {
+          setState(() {
+            _selectedStatus = st;
+            if (st != AppConstants.statusLost) {
+              _selectedLostReason = null;
+              _lostReasonNoteController.clear();
+            }
+          });
+        }
+      },
+    );
+
+    final leadSourceField = DropdownButtonFormField<String?>(
+      key: ValueKey('source_$effectiveLeadSource'),
+      initialValue: effectiveLeadSource,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        labelText: 'مصدر العميل (اختياري)',
+        prefixIcon: Icon(Icons.campaign_outlined, size: 20),
+      ),
+      items: [
+        const DropdownMenuItem<String?>(
+          value: null,
+          child: Text('غير محدد', style: TextStyle(color: Colors.grey)),
+        ),
+        ...AppConstants.allLeadSources.map((src) => DropdownMenuItem<String?>(
+              value: src,
+              child: Row(
+                children: [
+                  Icon(
+                    AppConstants.leadSourceIcon(src),
+                    size: 17,
+                    color: AppConstants.leadSourceColor(src),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      AppConstants.leadSourceLabel(src),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            )),
+      ],
+      onChanged: (src) {
+        setState(() {
+          _selectedLeadSource = src;
+          if (src == null) {
+            _leadSourceNoteController.clear();
+          }
+        });
       },
     );
 
@@ -339,7 +612,8 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
         ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         child: ConstrainedBox(
-          constraints: ResponsiveUtils.getDialogConstraints(context, maxWidth: 560),
+          constraints:
+              ResponsiveUtils.getDialogConstraints(context, maxWidth: 580),
           child: SingleChildScrollView(
             padding: EdgeInsets.all(isMobile ? 18 : 28),
             child: Form(
@@ -352,23 +626,30 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                   Row(
                     children: [
                       Icon(
-                        isAdmin ? Icons.person_add_alt_1 : Icons.add_circle_outline,
+                        isAdmin
+                            ? Icons.person_add_alt_1
+                            : Icons.add_circle_outline,
                         color: AppTheme.primaryColor,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          isAdmin ? 'إضافة عميل جديد (Fresh Lead)' : 'إضافة عميل جديد',
-                          style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                                fontWeight: FontWeight.bold,
-                                fontSize: isMobile ? 17 : null,
-                              ),
+                          isAdmin
+                              ? 'إضافة عميل جديد (Fresh Lead)'
+                              : 'إضافة عميل جديد',
+                          style:
+                              Theme.of(context).textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: isMobile ? 17 : null,
+                                  ),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.close),
-                        onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(),
+                        onPressed: _isSubmitting
+                            ? null
+                            : () => Navigator.of(context).pop(),
                       ),
                     ],
                   ),
@@ -385,7 +666,11 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.error_outline, color: Colors.red.shade700, size: 20),
+                          Icon(
+                            Icons.error_outline,
+                            color: Colors.red.shade700,
+                            size: 20,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -406,13 +691,23 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                   // Customer Name
                   TextFormField(
                     controller: _nameController,
+                    maxLength: AppConstants.maxNameLength,
+                    inputFormatters: [
+                      LengthLimitingTextInputFormatter(
+                        AppConstants.maxNameLength,
+                      ),
+                    ],
                     decoration: const InputDecoration(
                       labelText: 'اسم العميل *',
                       prefixIcon: Icon(Icons.person_outline, size: 20),
+                      counterText: '',
                     ),
                     validator: (val) {
                       if (val == null || val.trim().isEmpty) {
                         return AppConstants.msgRequiredField;
+                      }
+                      if (val.trim().length > AppConstants.maxNameLength) {
+                        return AppConstants.msgTextTooLong;
                       }
                       return null;
                     },
@@ -446,18 +741,38 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                     controller: _emailController,
                     keyboardType: TextInputType.emailAddress,
                     textDirection: TextDirection.ltr,
+                    maxLength: AppConstants.maxEmailLength,
+                    inputFormatters: [
+                      LengthLimitingTextInputFormatter(
+                        AppConstants.maxEmailLength,
+                      ),
+                    ],
                     decoration: const InputDecoration(
                       labelText: 'البريد الإلكتروني (اختياري)',
                       prefixIcon: Icon(Icons.email_outlined, size: 20),
+                      counterText: '',
                     ),
+                    validator: (val) {
+                      if (val != null &&
+                          val.trim().length > AppConstants.maxEmailLength) {
+                        return AppConstants.msgTextTooLong;
+                      }
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 14),
 
                   // Admin Assign to Sales Dropdown
-                  if (isAdmin && salesListAsync != null && currentUser != null) ...[
+                  if (isAdmin && salesListAsync != null) ...[
                     salesListAsync.when(
                       data: (salesList) {
-                        final activeSales = salesList.where((s) => s.isActive).toList();
+                        final activeSales = salesList
+                            .where((s) => s.isActive && s.uid != currentUser.uid)
+                            .toList();
+                        final validUids = <String>[
+                          currentUser.uid,
+                          ...activeSales.map((s) => s.uid),
+                        ];
                         final items = [
                           DropdownMenuItem<String>(
                             value: currentUser.uid,
@@ -465,23 +780,36 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                               currentUser.name.isNotEmpty
                                   ? '${currentUser.name} (أنا - المسؤول)'
                                   : '${currentUser.email} (أنا - المسؤول)',
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                           ...activeSales.map((s) => DropdownMenuItem(
                                 value: s.uid,
-                                child: Text(s.name.isNotEmpty ? s.name : s.email),
+                                child: Text(
+                                  s.name.isNotEmpty ? s.name : s.email,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               )),
                         ];
-                        final effectiveValue = _assignedSalesId ?? currentUser.uid;
+                        // [SEC-16]: Guard membership against live active reps
+                        final effectiveValue = (_assignedSalesId != null &&
+                                validUids.contains(_assignedSalesId))
+                            ? _assignedSalesId!
+                            : currentUser.uid;
 
                         return DropdownButtonFormField<String>(
-                          value: effectiveValue,
+                          key: ValueKey(
+                            'assign_${effectiveValue}_${validUids.join('|')}',
+                          ),
+                          initialValue: effectiveValue,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'تعيين لمسؤول المبيعات *',
                             prefixIcon: Icon(Icons.badge_outlined, size: 20),
                           ),
                           items: items,
-                          onChanged: (val) => setState(() => _assignedSalesId = val),
+                          onChanged: (val) =>
+                              setState(() => _assignedSalesId = val),
                         );
                       },
                       loading: () => const LinearProgressIndicator(),
@@ -522,18 +850,276 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                       ],
                     ),
                   ],
+
+                  // Mandatory Lost Reason section when status == 'lost'
+                  if (isLost) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.red.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          DropdownButtonFormField<String?>(
+                            key: ValueKey('lost_reason_$effectiveLostReason'),
+                            initialValue: effectiveLostReason,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'سبب الخسارة *',
+                              prefixIcon: Icon(
+                                Icons.heart_broken_outlined,
+                                size: 20,
+                              ),
+                            ),
+                            hint: const Text('اختر سبب الخسارة'),
+                            items: AppConstants.allLostReasons
+                                .map((reason) => DropdownMenuItem<String?>(
+                                      value: reason,
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            AppConstants.lostReasonIcon(reason),
+                                            size: 17,
+                                            color: AppConstants.lostReasonColor(
+                                              reason,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Flexible(
+                                            child: Text(
+                                              AppConstants.lostReasonLabel(
+                                                reason,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ))
+                                .toList(),
+                            onChanged: (val) =>
+                                setState(() => _selectedLostReason = val),
+                            validator: (val) {
+                              if (_selectedStatus == AppConstants.statusLost &&
+                                  (val == null ||
+                                      !AppConstants.allLostReasons
+                                          .contains(val))) {
+                                return AppConstants.msgLostReasonRequired;
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _lostReasonNoteController,
+                            maxLines: 2,
+                            maxLength: AppConstants.maxShortNoteLength,
+                            inputFormatters: [
+                              LengthLimitingTextInputFormatter(
+                                AppConstants.maxShortNoteLength,
+                              ),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'تفاصيل إضافية لسبب الخسارة (اختياري)',
+                              prefixIcon: Icon(
+                                Icons.notes_outlined,
+                                size: 20,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+
+                  // Lead Source (optional) + optional note
+                  leadSourceField,
+                  if (effectiveLeadSource != null) ...[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _leadSourceNoteController,
+                      maxLength: AppConstants.maxShortNoteLength,
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(
+                          AppConstants.maxShortNoteLength,
+                        ),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'تفاصيل مصدر العميل (اختياري)',
+                        hintText: 'مثال: حملة رمضان أو اسم الشخص المُحيل',
+                        prefixIcon: Icon(Icons.info_outline, size: 20),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+
+                  // Optional Initial Follow-up toggle & section
+                  Container(
+                    decoration: BoxDecoration(
+                      color: AppTheme.backgroundColor,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppTheme.borderColor),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SwitchListTile(
+                          value: _addInitialFollowUp,
+                          onChanged: _isSubmitting
+                              ? null
+                              : (val) =>
+                                  setState(() => _addInitialFollowUp = val),
+                          activeThumbColor: AppTheme.primaryColor,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 2,
+                          ),
+                          secondary: const Icon(
+                            Icons.event_outlined,
+                            color: AppTheme.primaryColor,
+                          ),
+                          title: const Text(
+                            'جدولة متابعة أولى (اختياري)',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (_addInitialFollowUp) ...[
+                          const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                DropdownButtonFormField<String>(
+                                  key: ValueKey(
+                                    'fu_type_$effectiveFollowUpType',
+                                  ),
+                                  initialValue: effectiveFollowUpType,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'نوع المتابعة',
+                                    prefixIcon: Icon(
+                                      Icons.category_outlined,
+                                      size: 20,
+                                    ),
+                                  ),
+                                  items: AppConstants.allFollowUpTypes
+                                      .map((type) => DropdownMenuItem<String>(
+                                            value: type,
+                                            child: Row(
+                                              children: [
+                                                Icon(
+                                                  AppConstants.followUpTypeIcon(
+                                                    type,
+                                                  ),
+                                                  size: 17,
+                                                  color: AppConstants
+                                                      .followUpTypeColor(type),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Flexible(
+                                                  child: Text(
+                                                    AppConstants
+                                                        .followUpTypeLabel(
+                                                      type,
+                                                    ),
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ))
+                                      .toList(),
+                                  onChanged: (val) {
+                                    if (val != null) {
+                                      setState(
+                                        () => _selectedFollowUpType = val,
+                                      );
+                                    }
+                                  },
+                                ),
+                                const SizedBox(height: 12),
+                                if (isMobile) ...[
+                                  _buildFollowUpDateField(),
+                                  const SizedBox(height: 12),
+                                  _buildFollowUpTimeField(),
+                                ] else ...[
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: _buildFollowUpDateField(),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: _buildFollowUpTimeField(),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                                if (_combinedFollowUpDateTime
+                                    .isBefore(DateTime.now())) ...[
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'تنبيه: الموعد المختار في الماضي، ستظهر المتابعة كمتأخرة.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.amber.shade900,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  controller: _followUpNoteController,
+                                  maxLength: AppConstants.maxShortNoteLength,
+                                  inputFormatters: [
+                                    LengthLimitingTextInputFormatter(
+                                      AppConstants.maxShortNoteLength,
+                                    ),
+                                  ],
+                                  decoration: const InputDecoration(
+                                    labelText: 'ملاحظة المتابعة (اختياري)',
+                                    prefixIcon: Icon(
+                                      Icons.note_alt_outlined,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 14),
 
                   // Notes
                   TextFormField(
                     controller: _notesController,
-                    maxLines: 2,
+                    maxLines: 3,
+                    maxLength: AppConstants.maxCustomerNotesLength,
+                    inputFormatters: [
+                      LengthLimitingTextInputFormatter(
+                        AppConstants.maxCustomerNotesLength,
+                      ),
+                    ],
                     decoration: const InputDecoration(
                       labelText: 'ملاحظات إضافية',
                       prefixIcon: Icon(Icons.note_alt_outlined, size: 20),
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 22),
 
                   // Actions
                   if (isMobile)
@@ -541,7 +1127,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                       children: [
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(),
+                            onPressed: _isSubmitting
+                                ? null
+                                : () => Navigator.of(context).pop(),
                             child: const Text('إلغاء'),
                           ),
                         ),
@@ -568,7 +1156,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         OutlinedButton(
-                          onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(),
+                          onPressed: _isSubmitting
+                              ? null
+                              : () => Navigator.of(context).pop(),
                           child: const Text('إلغاء'),
                         ),
                         const SizedBox(width: 12),
@@ -590,6 +1180,48 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                 ],
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFollowUpDateField() {
+    return InkWell(
+      onTap: _isSubmitting ? null : _pickFollowUpDate,
+      borderRadius: BorderRadius.circular(8),
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'التاريخ',
+          prefixIcon: Icon(Icons.calendar_today_outlined, size: 18),
+        ),
+        child: Text(
+          DateFormat('yyyy/MM/dd').format(_followUpDate),
+          style: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: AppTheme.textPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFollowUpTimeField() {
+    return InkWell(
+      onTap: _isSubmitting ? null : _pickFollowUpTime,
+      borderRadius: BorderRadius.circular(8),
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'الوقت',
+          prefixIcon: Icon(Icons.access_time, size: 18),
+        ),
+        child: Text(
+          _formatTime(_followUpTime),
+          style: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: AppTheme.textPrimary,
           ),
         ),
       ),

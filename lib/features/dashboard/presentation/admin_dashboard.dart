@@ -5,14 +5,16 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/responsive_utils.dart';
 import '../../auth/data/auth_repository.dart';
+import '../../auth/domain/user_model.dart';
 import '../../auth/presentation/login_screen.dart';
 import '../../customers/data/customer_repository.dart';
 import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
+import '../../customers/presentation/widgets/reassign_lead_dialog.dart';
+import '../../profile/presentation/profile_screen.dart';
 import '../../properties/data/property_repository.dart';
 import '../../properties/presentation/properties_screen.dart';
-import '../../profile/presentation/profile_screen.dart';
 import '../../sales/presentation/admin_sales_screen.dart';
 import 'fresh_leads_screen.dart';
 
@@ -24,6 +26,14 @@ class AdminDashboard extends ConsumerStatefulWidget {
 }
 
 class _AdminDashboardState extends ConsumerState<AdminDashboard> {
+  static const List<String> _followUpFilterOptions = [
+    'all',
+    'overdue',
+    'today',
+    'upcoming',
+    'none',
+  ];
+
   int _selectedTab = 0;
 
   // Customers tab filter state
@@ -31,6 +41,12 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
   String _selectedSalesFilter = 'all';
   String _selectedStatusFilter = 'all';
   String _selectedProjectFilter = 'all';
+  String _selectedLeadSourceFilter = 'all';
+  String _selectedFollowUpFilter = 'all';
+
+  // Bulk reassign selection state
+  bool _isSelectionMode = false;
+  final Set<String> _selectedCustomerIds = {};
 
   @override
   void dispose() {
@@ -38,10 +54,81 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     super.dispose();
   }
 
+  String _formatUserLabel(AppUser user) {
+    final name = user.name.trim();
+    final email = user.email.trim();
+    final base = name.isNotEmpty
+        ? name
+        : (email.isNotEmpty ? email : AppConstants.msgUnknownEmployee);
+    return user.isActive ? base : '$base (معطل)';
+  }
+
+  bool _matchesFollowUpFilter(Customer c, String filter, DateTime now) {
+    switch (filter) {
+      case 'overdue':
+        return c.isFollowUpOverdueAt(now);
+      case 'today':
+        return c.isFollowUpDueTodayAt(now);
+      case 'upcoming':
+        return c.isFollowUpUpcomingAt(now);
+      case 'none':
+        return !c.hasFollowUp;
+      default:
+        return true;
+    }
+  }
+
+  String _followUpFilterLabel(String filter) {
+    switch (filter) {
+      case 'overdue':
+        return 'متأخرة';
+      case 'today':
+        return 'اليوم';
+      case 'upcoming':
+        return 'قادمة';
+      case 'none':
+        return 'بدون متابعة';
+      default:
+        return 'كل المتابعات';
+    }
+  }
+
   void _openProfile() {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const ProfileScreen()),
     );
+  }
+
+  void _clearCustomerFilters() {
+    _searchController.clear();
+    setState(() {
+      _selectedSalesFilter = 'all';
+      _selectedStatusFilter = 'all';
+      _selectedProjectFilter = 'all';
+      _selectedLeadSourceFilter = 'all';
+      _selectedFollowUpFilter = 'all';
+    });
+  }
+
+  Future<void> _openReassignDialog({
+    required List<Customer> customers,
+    String? excludeSalesId,
+    bool clearSelectionOnSuccess = false,
+  }) async {
+    if (customers.isEmpty) return;
+    final reassigned = await showDialog<bool>(
+      context: context,
+      builder: (_) => ReassignLeadDialog(
+        customers: customers,
+        excludeSalesId: excludeSalesId,
+      ),
+    );
+    if (reassigned == true && mounted && clearSelectionOnSuccess) {
+      setState(() {
+        _selectedCustomerIds.clear();
+        _isSelectionMode = false;
+      });
+    }
   }
 
   Future<void> _logout() async {
@@ -53,8 +140,14 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
           title: const Text('تسجيل الخروج'),
           content: const Text('هل أنت متأكد من رغبتك في تسجيل الخروج؟'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('خروج')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('خروج'),
+            ),
           ],
         ),
       ),
@@ -77,13 +170,30 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     final salesList = ref.watch(adminSalesListProvider).valueOrNull ?? [];
     final projectsList = ref.watch(projectsProvider).valueOrNull ?? [];
 
-    final salesMap = {for (var s in salesList) s.uid: s.name};
+    final canReassign =
+        currentAdmin != null && currentAdmin.isActive && currentAdmin.isAdmin;
+
+    final Map<String, String> salesMap = {};
+    if (currentAdmin != null) {
+      salesMap[currentAdmin.uid] = _formatUserLabel(currentAdmin);
+    }
+    for (final s in salesList) {
+      salesMap[s.uid] = _formatUserLabel(s);
+    }
+
+    final now = DateTime.now();
 
     // Calculate Summary Stats
     final totalSales = salesList.length;
     final totalCustomers = allCustomers.length;
-    final freshLeads = allCustomers.where((c) => c.status == AppConstants.statusFresh).length;
-    final closedLeads = allCustomers.where((c) => c.status == AppConstants.statusClosed).length;
+    final freshLeads =
+        allCustomers.where((c) => c.status == AppConstants.statusFresh).length;
+    final closedLeads =
+        allCustomers.where((c) => c.status == AppConstants.statusClosed).length;
+    final overdueFollowUps =
+        allCustomers.where((c) => c.isFollowUpOverdueAt(now)).length;
+    final todayFollowUps =
+        allCustomers.where((c) => c.isFollowUpDueTodayAt(now)).length;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -94,24 +204,36 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
             children: [
               const Icon(Icons.admin_panel_settings, color: AppTheme.primaryColor),
               const SizedBox(width: 10),
-              const Text('لوحة إدارة الشركة'),
+              const Flexible(
+                child: Text(
+                  'لوحة إدارة الشركة',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
               if (currentAdmin != null && !context.isMobile) ...[
                 const SizedBox(width: 12),
-                InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: _openProfile,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primaryLight.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      currentAdmin.name.isNotEmpty ? currentAdmin.name : currentAdmin.email,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.primaryColor,
+                Flexible(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: _openProfile,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppTheme.primaryLight.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        currentAdmin.name.trim().isNotEmpty
+                            ? currentAdmin.name.trim()
+                            : currentAdmin.email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.primaryColor,
+                        ),
                       ),
                     ),
                   ),
@@ -154,6 +276,13 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                     freshLeads: freshLeads,
                     closedLeads: closedLeads,
                   ),
+                  const SizedBox(height: 12),
+
+                  // 1b. Follow-up Summary Chips
+                  _buildFollowUpSummaryRow(
+                    overdueCount: overdueFollowUps,
+                    todayCount: todayFollowUps,
+                  ),
                   const SizedBox(height: 20),
 
                   // 2. Navigation Tabs
@@ -179,10 +308,114 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                     salesMap: salesMap,
                     projectsList: projectsList,
                     allCustomers: allCustomers,
+                    canReassign: canReassign,
+                    now: now,
                   ),
                 ],
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFollowUpSummaryRow({
+    required int overdueCount,
+    required int todayCount,
+  }) {
+    final isOverdueActive =
+        _selectedTab == 0 && _selectedFollowUpFilter == 'overdue';
+    final isTodayActive =
+        _selectedTab == 0 && _selectedFollowUpFilter == 'today';
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      children: [
+        _buildFollowUpSummaryChip(
+          label: 'متابعات متأخرة',
+          count: overdueCount,
+          color: Colors.red.shade700,
+          icon: Icons.warning_amber_rounded,
+          isActive: isOverdueActive,
+          onTap: () {
+            setState(() {
+              _selectedTab = 0;
+              _selectedFollowUpFilter = isOverdueActive ? 'all' : 'overdue';
+            });
+          },
+        ),
+        _buildFollowUpSummaryChip(
+          label: 'متابعات اليوم',
+          count: todayCount,
+          color: Colors.orange.shade800,
+          icon: Icons.today_outlined,
+          isActive: isTodayActive,
+          onTap: () {
+            setState(() {
+              _selectedTab = 0;
+              _selectedFollowUpFilter = isTodayActive ? 'all' : 'today';
+            });
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFollowUpSummaryChip({
+    required String label,
+    required int count,
+    required Color color,
+    required IconData icon,
+    required bool isActive,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: isActive ? color.withValues(alpha: 0.14) : Colors.white,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isActive ? color : color.withValues(alpha: 0.35),
+              width: isActive ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  count.toString(),
+                  style: TextStyle(
+                    color: color,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -210,6 +443,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     required Map<String, String> salesMap,
     required List<dynamic> projectsList,
     required List<Customer> allCustomers,
+    required bool canReassign,
+    required DateTime now,
   }) {
     switch (_selectedTab) {
       case 0:
@@ -217,6 +452,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
           salesMap: salesMap,
           projectsList: projectsList,
           customers: allCustomers,
+          canReassign: canReassign,
+          now: now,
         );
       case 1:
         return const AdminSalesScreen();
@@ -233,16 +470,47 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     required Map<String, String> salesMap,
     required List<dynamic> projectsList,
     required List<Customer> customers,
+    required bool canReassign,
+    required DateTime now,
   }) {
     final currencyFormatter = NumberFormat('#,###');
     final query = _searchController.text.trim().toLowerCase();
 
+    // [SEC-16]: Guard all dropdown values against item membership
+    final effectiveSalesFilter =
+        _selectedSalesFilter == 'all' || salesMap.containsKey(_selectedSalesFilter)
+            ? _selectedSalesFilter
+            : 'all';
+    final effectiveStatusFilter = _selectedStatusFilter == 'all' ||
+            AppConstants.allStatuses.contains(_selectedStatusFilter)
+        ? _selectedStatusFilter
+        : 'all';
+    final projectIds = {for (final p in projectsList) p.id as String};
+    final effectiveProjectFilter =
+        _selectedProjectFilter == 'all' || projectIds.contains(_selectedProjectFilter)
+            ? _selectedProjectFilter
+            : 'all';
+    final effectiveLeadSourceFilter = _selectedLeadSourceFilter == 'all' ||
+            AppConstants.allLeadSources.contains(_selectedLeadSourceFilter)
+        ? _selectedLeadSourceFilter
+        : 'all';
+    final effectiveFollowUpFilter =
+        _followUpFilterOptions.contains(_selectedFollowUpFilter)
+            ? _selectedFollowUpFilter
+            : 'all';
+
     // Apply multi-field filtering
     final filtered = customers.where((c) {
-      final matchesSales = _selectedSalesFilter == 'all' || c.salesId == _selectedSalesFilter;
-      final matchesStatus = _selectedStatusFilter == 'all' || c.status == _selectedStatusFilter;
+      final matchesSales =
+          effectiveSalesFilter == 'all' || c.salesId == effectiveSalesFilter;
+      final matchesStatus =
+          effectiveStatusFilter == 'all' || c.status == effectiveStatusFilter;
       final matchesProject =
-          _selectedProjectFilter == 'all' || c.projectId == _selectedProjectFilter;
+          effectiveProjectFilter == 'all' || c.projectId == effectiveProjectFilter;
+      final matchesLeadSource = effectiveLeadSourceFilter == 'all' ||
+          c.leadSource == effectiveLeadSourceFilter;
+      final matchesFollowUp =
+          _matchesFollowUpFilter(c, effectiveFollowUpFilter, now);
 
       final matchesSearch = query.isEmpty ||
           c.name.toLowerCase().contains(query) ||
@@ -250,13 +518,31 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
           (c.projectName?.toLowerCase().contains(query) ?? false) ||
           (salesMap[c.salesId]?.toLowerCase().contains(query) ?? false);
 
-      return matchesSales && matchesStatus && matchesProject && matchesSearch;
+      return matchesSales &&
+          matchesStatus &&
+          matchesProject &&
+          matchesLeadSource &&
+          matchesFollowUp &&
+          matchesSearch;
     }).toList();
+
+    final hasActiveFilters = query.isNotEmpty ||
+        effectiveSalesFilter != 'all' ||
+        effectiveStatusFilter != 'all' ||
+        effectiveProjectFilter != 'all' ||
+        effectiveLeadSourceFilter != 'all' ||
+        effectiveFollowUpFilter != 'all';
+
+    final selectedCustomers =
+        customers.where((c) => _selectedCustomerIds.contains(c.id)).toList();
+    final filteredIds = filtered.map((c) => c.id).toSet();
+    final allFilteredSelected = filtered.isNotEmpty &&
+        filteredIds.every(_selectedCustomerIds.contains);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Header & Add Customer Button
+        // Header & Actions
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -269,16 +555,46 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                     fontWeight: FontWeight.bold,
                   ),
             ),
-            ElevatedButton.icon(
-              icon: const Icon(Icons.person_add_alt_1, size: 18),
-              label: const Text('إضافة عميل جديد'),
-              onPressed: () {
-                final admin = ref.read(currentUserProfileProvider).valueOrNull;
-                showDialog(
-                  context: context,
-                  builder: (_) => AddCustomerDialog(adminUser: admin),
-                );
-              },
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (canReassign && customers.isNotEmpty)
+                  OutlinedButton.icon(
+                    style: _isSelectionMode
+                        ? OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.primaryColor,
+                            side: const BorderSide(color: AppTheme.primaryColor),
+                            backgroundColor:
+                                AppTheme.primaryColor.withValues(alpha: 0.08),
+                          )
+                        : null,
+                    icon: Icon(
+                      _isSelectionMode ? Icons.close : Icons.checklist_outlined,
+                      size: 18,
+                    ),
+                    label: Text(_isSelectionMode ? 'إلغاء التحديد' : 'تحديد متعدد'),
+                    onPressed: () {
+                      setState(() {
+                        _isSelectionMode = !_isSelectionMode;
+                        if (!_isSelectionMode) {
+                          _selectedCustomerIds.clear();
+                        }
+                      });
+                    },
+                  ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.person_add_alt_1, size: 18),
+                  label: const Text('إضافة عميل جديد'),
+                  onPressed: () {
+                    final admin = ref.read(currentUserProfileProvider).valueOrNull;
+                    showDialog(
+                      context: context,
+                      builder: (_) => AddCustomerDialog(adminUser: admin),
+                    );
+                  },
+                ),
+              ],
             ),
           ],
         ),
@@ -291,103 +607,276 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final isCompact = constraints.maxWidth < 650;
+                final double fullWidth = constraints.maxWidth;
                 final double halfWidth = (constraints.maxWidth - 12) / 2;
-                return Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                final double fieldWidth =
+                    isCompact ? (fullWidth < 450 ? fullWidth : halfWidth) : 175;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Search Input
-                    SizedBox(
-                      width: isCompact ? double.infinity : 280,
-                      child: TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          hintText: 'بحث باسم العميل أو رقم الهاتف...',
-                          prefixIcon: const Icon(Icons.search, size: 20),
-                          suffixIcon: _searchController.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear, size: 18),
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    setState(() {});
-                                  },
-                                )
-                              : null,
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        // Search Input
+                        SizedBox(
+                          width: isCompact ? fullWidth : 260,
+                          child: TextField(
+                            controller: _searchController,
+                            decoration: InputDecoration(
+                              hintText: 'بحث باسم العميل أو رقم الهاتف...',
+                              prefixIcon: const Icon(Icons.search, size: 20),
+                              suffixIcon: _searchController.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear, size: 18),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() {});
+                                      },
+                                    )
+                                  : null,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
                         ),
-                        onChanged: (_) => setState(() {}),
-                      ),
-                    ),
 
-                    // Sales Filter
-                    SizedBox(
-                      width: isCompact ? double.infinity : 200,
-                      child: DropdownButtonFormField<String>(
-                        value: _selectedSalesFilter,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'مسؤول المبيعات'),
-                        items: [
-                          const DropdownMenuItem(value: 'all', child: Text('جميع المبيعات')),
-                          ...salesMap.entries.map((e) => DropdownMenuItem(
-                                value: e.key,
-                                child: Text(e.value, overflow: TextOverflow.ellipsis),
-                              )),
-                        ],
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedSalesFilter = val);
-                        },
-                      ),
-                    ),
+                        // Sales Filter
+                        SizedBox(
+                          width: isCompact ? fullWidth : 195,
+                          child: DropdownButtonFormField<String>(
+                            value: effectiveSalesFilter,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'مسؤول المبيعات'),
+                            items: [
+                              const DropdownMenuItem(
+                                value: 'all',
+                                child: Text('جميع المبيعات'),
+                              ),
+                              ...salesMap.entries.map(
+                                (e) => DropdownMenuItem(
+                                  value: e.key,
+                                  child: Text(e.value, overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedSalesFilter = val);
+                            },
+                          ),
+                        ),
 
-                    // Status Filter
-                    SizedBox(
-                      width: isCompact
-                          ? (constraints.maxWidth < 450 ? double.infinity : halfWidth)
-                          : 170,
-                      child: DropdownButtonFormField<String>(
-                        value: _selectedStatusFilter,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'الحالة'),
-                        items: [
-                          const DropdownMenuItem(value: 'all', child: Text('جميع الحالات')),
-                          ...AppConstants.allStatuses.map((st) => DropdownMenuItem(
-                                value: st,
-                                child: Text(AppConstants.statusLabel(st)),
-                              )),
-                        ],
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedStatusFilter = val);
-                        },
-                      ),
-                    ),
+                        // Status Filter
+                        SizedBox(
+                          width: fieldWidth,
+                          child: DropdownButtonFormField<String>(
+                            value: effectiveStatusFilter,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'الحالة'),
+                            items: [
+                              const DropdownMenuItem(
+                                value: 'all',
+                                child: Text('جميع الحالات'),
+                              ),
+                              ...AppConstants.allStatuses.map(
+                                (st) => DropdownMenuItem(
+                                  value: st,
+                                  child: Text(
+                                    AppConstants.statusLabel(st),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedStatusFilter = val);
+                            },
+                          ),
+                        ),
 
-                    // Project Filter
-                    SizedBox(
-                      width: isCompact
-                          ? (constraints.maxWidth < 450 ? double.infinity : halfWidth)
-                          : 190,
-                      child: DropdownButtonFormField<String>(
-                        value: _selectedProjectFilter,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'المشروع'),
-                        items: [
-                          const DropdownMenuItem(value: 'all', child: Text('جميع المشاريع')),
-                          ...projectsList.map((p) => DropdownMenuItem(
-                                value: p.id as String,
-                                child: Text(p.name as String, overflow: TextOverflow.ellipsis),
-                              )),
-                        ],
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedProjectFilter = val);
-                        },
-                      ),
+                        // Project Filter (preserved as existing company projects)
+                        SizedBox(
+                          width: fieldWidth,
+                          child: DropdownButtonFormField<String>(
+                            value: effectiveProjectFilter,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'المشروع'),
+                            items: [
+                              const DropdownMenuItem(
+                                value: 'all',
+                                child: Text('جميع المشاريع'),
+                              ),
+                              ...projectsList.map(
+                                (p) => DropdownMenuItem(
+                                  value: p.id as String,
+                                  child: Text(
+                                    p.name as String,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedProjectFilter = val);
+                            },
+                          ),
+                        ),
+
+                        // Lead Source Filter
+                        SizedBox(
+                          width: fieldWidth,
+                          child: DropdownButtonFormField<String>(
+                            value: effectiveLeadSourceFilter,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'المصدر'),
+                            items: [
+                              const DropdownMenuItem(
+                                value: 'all',
+                                child: Text('جميع المصادر'),
+                              ),
+                              ...AppConstants.allLeadSources.map(
+                                (src) => DropdownMenuItem(
+                                  value: src,
+                                  child: Text(
+                                    AppConstants.leadSourceLabel(src),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) {
+                                setState(() => _selectedLeadSourceFilter = val);
+                              }
+                            },
+                          ),
+                        ),
+
+                        // Follow-up State Filter
+                        SizedBox(
+                          width: fieldWidth,
+                          child: DropdownButtonFormField<String>(
+                            value: effectiveFollowUpFilter,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'المتابعة'),
+                            items: _followUpFilterOptions
+                                .map(
+                                  (opt) => DropdownMenuItem(
+                                    value: opt,
+                                    child: Text(
+                                      _followUpFilterLabel(opt),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setState(() => _selectedFollowUpFilter = val);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
                     ),
+                    if (hasActiveFilters) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TextButton.icon(
+                          icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+                          label: const Text('مسح الفلاتر'),
+                          onPressed: _clearCustomerFilters,
+                        ),
+                      ),
+                    ],
                   ],
                 );
               },
             ),
           ),
         ),
+
+        // Bulk Reassign Action Bar
+        if (canReassign && _isSelectionMode) ...[
+          const SizedBox(height: 12),
+          Card(
+            color: AppTheme.primaryColor.withValues(alpha: 0.06),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: AppTheme.primaryColor.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        'المحدد: ${selectedCustomers.length}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.primaryColor,
+                        ),
+                      ),
+                      TextButton.icon(
+                        icon: Icon(
+                          allFilteredSelected
+                              ? Icons.deselect
+                              : Icons.select_all,
+                          size: 18,
+                        ),
+                        label: Text(
+                          allFilteredSelected
+                              ? 'إلغاء تحديد المعروض'
+                              : 'تحديد الكل (${filtered.length})',
+                        ),
+                        onPressed: filtered.isEmpty
+                            ? null
+                            : () {
+                                setState(() {
+                                  if (allFilteredSelected) {
+                                    _selectedCustomerIds.removeAll(filteredIds);
+                                  } else {
+                                    _selectedCustomerIds.addAll(filteredIds);
+                                  }
+                                });
+                              },
+                      ),
+                      if (_selectedCustomerIds.isNotEmpty)
+                        TextButton(
+                          onPressed: () {
+                            setState(() => _selectedCustomerIds.clear());
+                          },
+                          child: const Text('مسح التحديد'),
+                        ),
+                    ],
+                  ),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.swap_horiz, size: 18),
+                    label: Text('نقل المحدد (${selectedCustomers.length})'),
+                    onPressed: selectedCustomers.isEmpty
+                        ? null
+                        : () => _openReassignDialog(
+                              customers: selectedCustomers,
+                              clearSelectionOnSuccess: true,
+                            ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+
         const SizedBox(height: 12),
 
         // Customers List
@@ -418,12 +907,37 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
             separatorBuilder: (_, __) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
               final customer = filtered[index];
-              final salesName = salesMap[customer.salesId] ?? 'جاري التحديد';
+              final salesName =
+                  salesMap[customer.salesId] ?? AppConstants.msgUnknownEmployee;
+              final isSelected = _selectedCustomerIds.contains(customer.id);
+
+              void toggleSelection() {
+                setState(() {
+                  if (isSelected) {
+                    _selectedCustomerIds.remove(customer.id);
+                  } else {
+                    _selectedCustomerIds.add(customer.id);
+                  }
+                });
+              }
 
               return Card(
+                shape: isSelected && _isSelectionMode
+                    ? RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: const BorderSide(
+                          color: AppTheme.primaryColor,
+                          width: 1.5,
+                        ),
+                      )
+                    : null,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(12),
                   onTap: () {
+                    if (canReassign && _isSelectionMode) {
+                      toggleSelection();
+                      return;
+                    }
                     Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => CustomerDetailsScreen(customer: customer),
@@ -433,8 +947,26 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: context.isMobile
-                        ? _buildMobileCustomerItem(customer, salesName, currencyFormatter)
-                        : _buildDesktopCustomerItem(customer, salesName, currencyFormatter),
+                        ? _buildMobileCustomerItem(
+                            customer,
+                            salesName,
+                            currencyFormatter,
+                            now: now,
+                            canReassign: canReassign,
+                            isSelectionMode: canReassign && _isSelectionMode,
+                            isSelected: isSelected,
+                            onToggleSelection: toggleSelection,
+                          )
+                        : _buildDesktopCustomerItem(
+                            customer,
+                            salesName,
+                            currencyFormatter,
+                            now: now,
+                            canReassign: canReassign,
+                            isSelectionMode: canReassign && _isSelectionMode,
+                            isSelected: isSelected,
+                            onToggleSelection: toggleSelection,
+                          ),
                   ),
                 ),
               );
@@ -444,19 +976,139 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     );
   }
 
-  Widget _buildMobileCustomerItem(Customer customer, String salesName, NumberFormat currencyFormatter) {
+  Widget _buildP1Badges(Customer customer, DateTime now) {
+    final badges = <Widget>[];
+
+    if (customer.leadSource != null) {
+      final src = customer.leadSource!;
+      badges.add(
+        _buildCompactBadge(
+          label: AppConstants.leadSourceLabel(src),
+          color: AppConstants.leadSourceColor(src),
+          icon: AppConstants.leadSourceIcon(src),
+        ),
+      );
+    }
+
+    if (customer.status == AppConstants.statusLost &&
+        customer.lostReason != null) {
+      final reason = customer.lostReason!;
+      badges.add(
+        _buildCompactBadge(
+          label: 'السبب: ${AppConstants.lostReasonLabel(reason)}',
+          color: AppConstants.lostReasonColor(reason),
+          icon: AppConstants.lostReasonIcon(reason),
+        ),
+      );
+    }
+
+    if (customer.hasFollowUp) {
+      final dueLocal = customer.nextFollowUpAt!.toLocal();
+      final isOverdue = customer.isFollowUpOverdueAt(now);
+      final isToday = customer.isFollowUpDueTodayAt(now);
+      final Color color;
+      final IconData icon;
+      final String label;
+      if (isOverdue) {
+        color = Colors.red.shade700;
+        icon = Icons.warning_amber_rounded;
+        label = 'متأخرة • ${DateFormat('MM/dd').format(dueLocal)}';
+      } else if (isToday) {
+        color = Colors.orange.shade800;
+        icon = Icons.today_outlined;
+        label = 'اليوم • ${DateFormat('HH:mm').format(dueLocal)}';
+      } else {
+        color = AppTheme.primaryColor;
+        icon = Icons.event_outlined;
+        label = 'قادمة • ${DateFormat('MM/dd').format(dueLocal)}';
+      }
+      final tooltip = customer.followUpType != null
+          ? '${AppConstants.followUpTypeLabel(customer.followUpType!)} - ${DateFormat('yyyy/MM/dd HH:mm').format(dueLocal)}'
+          : DateFormat('yyyy/MM/dd HH:mm').format(dueLocal);
+      badges.add(
+        Tooltip(
+          message: tooltip,
+          child: _buildCompactBadge(
+            label: label,
+            color: color,
+            icon: icon,
+          ),
+        ),
+      );
+    }
+
+    if (badges.isEmpty) return const SizedBox.shrink();
+    return Wrap(spacing: 6, runSpacing: 6, children: badges);
+  }
+
+  Widget _buildCompactBadge({
+    required String label,
+    required Color color,
+    required IconData icon,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileCustomerItem(
+    Customer customer,
+    String salesName,
+    NumberFormat currencyFormatter, {
+    required DateTime now,
+    required bool canReassign,
+    required bool isSelectionMode,
+    required bool isSelected,
+    required VoidCallback onToggleSelection,
+  }) {
+    final badges = _buildP1Badges(customer, now);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Top line: Avatar, Name, and Status Badge
+        // Top line: Checkbox/Avatar, Name, Status Badge
         Row(
           children: [
-            CircleAvatar(
-              radius: 18,
-              backgroundColor: AppTheme.primaryColor.withOpacity(0.1),
-              child: const Icon(Icons.person, size: 20, color: AppTheme.primaryColor),
-            ),
-            const SizedBox(width: 12),
+            if (isSelectionMode) ...[
+              Checkbox(
+                value: isSelected,
+                visualDensity: VisualDensity.compact,
+                activeColor: AppTheme.primaryColor,
+                onChanged: (_) => onToggleSelection(),
+              ),
+              const SizedBox(width: 2),
+            ] else ...[
+              CircleAvatar(
+                radius: 18,
+                backgroundColor: AppTheme.primaryColor.withValues(alpha: 0.1),
+                child: const Icon(Icons.person, size: 20, color: AppTheme.primaryColor),
+              ),
+              const SizedBox(width: 10),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -476,13 +1128,14 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                 ],
               ),
             ),
+            const SizedBox(width: 6),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: AppConstants.statusColor(customer.status).withOpacity(0.12),
+                color: AppConstants.statusColor(customer.status).withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: AppConstants.statusColor(customer.status).withOpacity(0.4),
+                  color: AppConstants.statusColor(customer.status).withValues(alpha: 0.4),
                 ),
               ),
               child: Text(
@@ -490,7 +1143,7 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                 style: TextStyle(
                   color: AppConstants.statusColor(customer.status),
                   fontWeight: FontWeight.bold,
-                  fontSize: 12,
+                  fontSize: 11,
                 ),
               ),
             ),
@@ -502,41 +1155,66 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
           children: [
             Icon(Icons.badge, size: 14, color: Colors.grey.shade700),
             const SizedBox(width: 4),
-            Text(
-              salesName,
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-                color: AppTheme.primaryColor,
+            Flexible(
+              child: Text(
+                salesName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                  color: AppTheme.primaryColor,
+                ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Icon(Icons.apartment, size: 14, color: Colors.grey.shade600),
             const SizedBox(width: 4),
             Expanded(
               child: Text(
                 '${customer.projectName ?? 'بدون مشروع'} - ${customer.unitName ?? 'بدون وحدة'}',
                 style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
         ),
+        if (badges is! SizedBox) ...[
+          const SizedBox(height: 8),
+          badges,
+        ],
         const SizedBox(height: 8),
-        // Bottom line: Price, Date, and Chevron
+        // Bottom line: Price, Quick Reassign, Date, and Chevron
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              '${currencyFormatter.format(customer.price)} ${AppConstants.currency}',
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                color: AppTheme.textPrimary,
-                fontSize: 14,
+            Flexible(
+              child: Text(
+                '${currencyFormatter.format(customer.price)} ${AppConstants.currency}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.textPrimary,
+                  fontSize: 14,
+                ),
               ),
             ),
             Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
+                if (canReassign && !isSelectionMode)
+                  IconButton(
+                    icon: const Icon(Icons.swap_horiz, size: 20),
+                    tooltip: 'نقل العميل',
+                    color: AppTheme.primaryColor,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _openReassignDialog(
+                      customers: [customer],
+                      excludeSalesId: customer.salesId,
+                    ),
+                  ),
                 Text(
                   DateFormat('yyyy/MM/dd').format(customer.createdAt),
                   style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
@@ -551,103 +1229,159 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     );
   }
 
-  Widget _buildDesktopCustomerItem(Customer customer, String salesName, NumberFormat currencyFormatter) {
-    return Row(
+  Widget _buildDesktopCustomerItem(
+    Customer customer,
+    String salesName,
+    NumberFormat currencyFormatter, {
+    required DateTime now,
+    required bool canReassign,
+    required bool isSelectionMode,
+    required bool isSelected,
+    required VoidCallback onToggleSelection,
+  }) {
+    final badges = _buildP1Badges(customer, now);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        CircleAvatar(
-          backgroundColor: AppTheme.primaryColor.withOpacity(0.1),
-          child: const Icon(Icons.person, color: AppTheme.primaryColor),
-        ),
-        const SizedBox(width: 16),
-        Expanded(
-          flex: 2,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                customer.name,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                ),
+        Row(
+          children: [
+            if (isSelectionMode) ...[
+              Checkbox(
+                value: isSelected,
+                activeColor: AppTheme.primaryColor,
+                onChanged: (_) => onToggleSelection(),
               ),
-              const SizedBox(height: 4),
-              Text(
-                customer.phone,
-                textDirection: TextDirection.ltr,
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+              const SizedBox(width: 4),
+            ] else ...[
+              CircleAvatar(
+                backgroundColor: AppTheme.primaryColor.withValues(alpha: 0.1),
+                child: const Icon(Icons.person, color: AppTheme.primaryColor),
               ),
+              const SizedBox(width: 16),
             ],
-          ),
-        ),
-        Expanded(
-          flex: 2,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+            Expanded(
+              flex: 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.badge, size: 16, color: Colors.grey.shade700),
-                  const SizedBox(width: 6),
                   Text(
-                    salesName,
+                    customer.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                      color: AppTheme.primaryColor,
+                      fontSize: 15,
                     ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    customer.phone,
+                    textDirection: TextDirection.ltr,
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                '${customer.projectName ?? 'بدون مشروع'} - ${customer.unitName ?? 'بدون وحدة'}',
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.badge, size: 16, color: Colors.grey.shade700),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          salesName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: AppTheme.primaryColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${customer.projectName ?? 'بدون مشروع'} - ${customer.unitName ?? 'بدون وحدة'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
-        Expanded(
-          flex: 2,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${currencyFormatter.format(customer.price)} ${AppConstants.currency}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.textPrimary,
-                  fontSize: 14,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${currencyFormatter.format(customer.price)} ${AppConstants.currency}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: AppTheme.textPrimary,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    DateFormat('yyyy/MM/dd').format(customer.createdAt),
+                    style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppConstants.statusColor(customer.status).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppConstants.statusColor(customer.status).withValues(alpha: 0.4),
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                DateFormat('yyyy/MM/dd').format(customer.createdAt),
-                style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+              child: Text(
+                AppConstants.statusLabel(customer.status),
+                style: TextStyle(
+                  color: AppConstants.statusColor(customer.status),
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            if (canReassign && !isSelectionMode) ...[
+              const SizedBox(width: 4),
+              IconButton(
+                icon: const Icon(Icons.swap_horiz, size: 20),
+                tooltip: 'نقل العميل',
+                color: AppTheme.primaryColor,
+                onPressed: () => _openReassignDialog(
+                  customers: [customer],
+                  excludeSalesId: customer.salesId,
+                ),
               ),
             ],
-          ),
+            const SizedBox(width: 4),
+            const Icon(Icons.chevron_left, color: Colors.grey),
+          ],
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: AppConstants.statusColor(customer.status).withOpacity(0.12),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: AppConstants.statusColor(customer.status).withOpacity(0.4),
-            ),
+        if (badges is! SizedBox) ...[
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 56),
+            child: badges,
           ),
-          child: Text(
-            AppConstants.statusLabel(customer.status),
-            style: TextStyle(
-              color: AppConstants.statusColor(customer.status),
-              fontWeight: FontWeight.bold,
-              fontSize: 12,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        const Icon(Icons.chevron_left, color: Colors.grey),
+        ],
       ],
     );
   }
@@ -724,7 +1458,7 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
+                  color: color.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(icon, color: color, size: 24),

@@ -9,9 +9,9 @@ import 'package:propertflow/features/customers/domain/customer_model.dart';
 void main() {
   group('AppConstants P1 Enums & Helpers', () {
     test('maxBulkReassignBatchSize stays under Firestore 20-lookup rule cap', () {
-      expect(AppConstants.maxBulkReassignBatchSize, 12);
-      // 2 cached user reads + 12 parentAfter reads = 14 <= 20
-      expect(2 + AppConstants.maxBulkReassignBatchSize, lessThanOrEqualTo(20));
+      expect(AppConstants.maxBulkReassignBatchSize, 8);
+      // Worst-case: 2 cached user reads + 2 * 8 getAfter reads = 18 <= 20
+      expect(2 + 2 * AppConstants.maxBulkReassignBatchSize, lessThanOrEqualTo(20));
     });
 
     test('All follow-up types have non-empty Arabic labels, colors, icons', () {
@@ -499,17 +499,17 @@ void main() {
       );
     });
 
-    test('chunkList respects maxBulkReassignBatchSize (12)', () {
-      final items = List.generate(26, (i) => i);
+    test('chunkList respects maxBulkReassignBatchSize (8)', () {
+      final items = List.generate(18, (i) => i);
       final chunks = CustomerRepository.chunkList(
         items,
         AppConstants.maxBulkReassignBatchSize,
       );
       expect(chunks.length, 3);
-      expect(chunks[0].length, 12);
-      expect(chunks[1].length, 12);
+      expect(chunks[0].length, 8);
+      expect(chunks[1].length, 8);
       expect(chunks[2].length, 2);
-      expect(CustomerRepository.chunkList<int>([], 12), isEmpty);
+      expect(CustomerRepository.chunkList<int>([], 8), isEmpty);
     });
 
     test('BulkReassignResult flags full vs partial outcomes accurately', () {
@@ -529,6 +529,92 @@ void main() {
       );
       expect(partial.isFullSuccess, isFalse);
       expect(partial.hasPartialSuccess, isTrue);
+    });
+
+    test('actorNameFor trims names and falls back to trimmed email ([NEW-01])', () {
+      final padded = AppUser(
+        uid: 'u1',
+        name: '  أحمد محمد  ',
+        email: ' ahmed@company.com ',
+        companyId: 'c1',
+        role: AppConstants.roleSales,
+        isActive: true,
+        createdAt: now,
+      );
+      expect(CustomerRepository.actorNameFor(padded), 'أحمد محمد');
+
+      final whitespaceOnly = padded.copyWith(name: '   ');
+      expect(
+        CustomerRepository.actorNameFor(whitespaceOnly),
+        'ahmed@company.com',
+      );
+    });
+
+    test('buildSafeUpdateMap diffs against original baseline to avoid concurrent lost updates ([NEW-05])', () {
+      final original = Customer(
+        id: 'cust_concurrent',
+        companyId: 'comp_1',
+        name: 'عميل',
+        phone: '01012345678',
+        phoneNormalized: '201012345678',
+        salesId: 'sales_1',
+        status: AppConstants.statusFresh,
+        price: 1000000,
+        notes: 'ملاحظة قديمة',
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      // Concurrent edit by another user moved price, notes, and status to lost
+      final concurrentCurrent = original.copyWith(
+        status: AppConstants.statusLost,
+        price: 2500000,
+        notes: 'ملاحظة من زميل',
+        lostReason: AppConstants.lostReasonPriceTooHigh,
+        lostReasonNote: 'فوق الميزانية',
+      );
+
+      // User A only edited status from fresh -> interested
+      final userAEdit = original.copyWith(status: AppConstants.statusInterested);
+      final map = CustomerRepository.buildSafeUpdateMap(
+        updated: userAEdit,
+        baseline: original,
+        current: concurrentCurrent,
+      );
+
+      // Only status + coupled lostReason cleanup + updatedAt should be written
+      expect(map.containsKey('price'), isFalse);
+      expect(map.containsKey('notes'), isFalse);
+      expect(map['status'], AppConstants.statusInterested);
+      expect(map['lostReason'], isA<FieldValue>());
+      expect(map['lostReasonNote'], isA<FieldValue>());
+      expect(map['updatedAt'], isA<FieldValue>());
+
+      // User A editing ONLY price leaves concurrent status/lostReason untouched
+      final priceOnly = original.copyWith(price: 1500000);
+      final priceMap = CustomerRepository.buildSafeUpdateMap(
+        updated: priceOnly,
+        baseline: original,
+        current: concurrentCurrent,
+      );
+      expect(priceMap.keys.toSet(), {'price', 'updatedAt'});
+
+      // User A editing lostReason while status stayed lost couples status='lost'
+      final lostOriginal = original.copyWith(
+        status: AppConstants.statusLost,
+        lostReason: AppConstants.lostReasonLocation,
+      );
+      final lostUpdate = lostOriginal.copyWith(
+        lostReason: AppConstants.lostReasonPriceTooHigh,
+      );
+      final lostMap = CustomerRepository.buildSafeUpdateMap(
+        updated: lostUpdate,
+        baseline: lostOriginal,
+        current: original.copyWith(status: AppConstants.statusInterested),
+      );
+      expect(lostMap['status'], AppConstants.statusLost);
+      expect(lostMap['lostReason'], AppConstants.lostReasonPriceTooHigh);
+      expect(lostMap['lostReasonNote'], isA<FieldValue>());
     });
 
     test('Validation rejects negative/NaN prices, invalid enums, and overlong notes', () {

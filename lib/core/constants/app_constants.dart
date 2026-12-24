@@ -14,9 +14,9 @@ class AppConstants {
   // Limits & Validation Caps
   // [SEC-08]: Stay safely under Firestore Security Rules' 20-call uncached
   // get()/exists()/getAfter() limit per atomic WriteBatch/Transaction.
-  // Cached: caller user (1) + target user (1) = 2; per customer: parentAfter (1) = 12;
-  // Total = 14 <= 20.
-  static const int maxBulkReassignBatchSize = 12;
+  // Worst-case (even without cross-rule getAfter deduplication on legacy
+  // phone_registry backfills): caller (1) + target (1) + 2 x 8 = 18 <= 20.
+  static const int maxBulkReassignBatchSize = 8;
   static const int maxNameLength = 120;
   static const int maxEmailLength = 254;
   static const int maxCustomerNotesLength = 2000;
