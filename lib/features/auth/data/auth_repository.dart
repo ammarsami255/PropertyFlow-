@@ -277,9 +277,18 @@ class AuthRepository {
     required String salesUid,
     required bool isActive,
   }) async {
+    final trimmedUid = salesUid.trim();
+    if (trimmedUid.isEmpty) {
+      throw const FormatException(AppConstants.msgInvalidTargetSales);
+    }
+    final currentUid = _auth.currentUser?.uid;
+    if (currentUid != null && currentUid == trimmedUid) {
+      throw const FormatException(AppConstants.msgCannotToggleSelfOrAdmin);
+    }
+
     await _firestore
         .collection(AppConstants.colUsers)
-        .doc(salesUid)
+        .doc(trimmedUid)
         .update({'isActive': isActive});
   }
 

@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../../core/constants/app_constants.dart';
 
 class Customer {
   final String id;
@@ -15,6 +16,13 @@ class Customer {
   final String? unitName;
   final double price;
   final String? notes;
+  final String? leadSource;
+  final String? leadSourceNote;
+  final String? lostReason;
+  final String? lostReasonNote;
+  final DateTime? nextFollowUpAt;
+  final String? followUpType;
+  final String? followUpNote;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -33,29 +41,92 @@ class Customer {
     this.unitName,
     required this.price,
     this.notes,
+    this.leadSource,
+    this.leadSourceNote,
+    this.lostReason,
+    this.lostReasonNote,
+    this.nextFollowUpAt,
+    this.followUpType,
+    this.followUpNote,
     required this.createdAt,
     required this.updatedAt,
   });
 
-  factory Customer.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data() ?? {};
+  // Follow-up state helpers (mutually exclusive & exhaustive when hasFollowUp is true)
+  bool get hasFollowUp => nextFollowUpAt != null;
+
+  bool isFollowUpOverdueAt(DateTime now) {
+    final due = nextFollowUpAt;
+    if (due == null) return false;
+    return due.toLocal().isBefore(now.toLocal());
+  }
+
+  bool isFollowUpDueTodayAt(DateTime now) {
+    final due = nextFollowUpAt;
+    if (due == null) return false;
+    final localDue = due.toLocal();
+    final localNow = now.toLocal();
+    if (localDue.isBefore(localNow)) return false;
+    final endOfToday = DateTime(localNow.year, localNow.month, localNow.day + 1);
+    return localDue.isBefore(endOfToday);
+  }
+
+  bool isFollowUpUpcomingAt(DateTime now) {
+    final due = nextFollowUpAt;
+    if (due == null) return false;
+    final localDue = due.toLocal();
+    final localNow = now.toLocal();
+    final endOfToday = DateTime(localNow.year, localNow.month, localNow.day + 1);
+    return !localDue.isBefore(endOfToday);
+  }
+
+  bool get isFollowUpOverdue => isFollowUpOverdueAt(DateTime.now());
+  bool get isFollowUpDueToday => isFollowUpDueTodayAt(DateTime.now());
+  bool get isFollowUpUpcoming => isFollowUpUpcomingAt(DateTime.now());
+
+  /// Safe map-based deserialization resilient to legacy or malformed Firestore fields ([SEC-14]).
+  factory Customer.fromMap(
+    String id,
+    Map<String, dynamic> data, {
+    DateTime? fallbackTimestamp,
+  }) {
+    final fallback = fallbackTimestamp ?? DateTime.fromMillisecondsSinceEpoch(0);
     return Customer(
-      id: doc.id,
-      companyId: data['companyId'] as String? ?? '',
-      name: data['name'] as String? ?? '',
-      phone: data['phone'] as String? ?? '',
-      phoneNormalized: data['phoneNormalized'] as String? ?? '',
-      email: data['email'] as String?,
-      salesId: data['salesId'] as String? ?? '',
-      status: data['status'] as String? ?? 'fresh',
-      projectId: data['projectId'] as String?,
-      projectName: data['projectName'] as String?,
-      unitId: data['unitId'] as String?,
-      unitName: data['unitName'] as String?,
-      price: (data['price'] as num?)?.toDouble() ?? 0.0,
-      notes: data['notes'] as String?,
-      createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      id: id,
+      companyId: _asString(data['companyId']),
+      name: _asString(data['name']),
+      phone: _asString(data['phone']),
+      phoneNormalized: _asString(data['phoneNormalized']),
+      email: _asOptionalString(data['email']),
+      salesId: _asString(data['salesId']),
+      status: _asEnum(data['status'], AppConstants.allStatuses) ??
+          AppConstants.statusFresh,
+      projectId: _asOptionalString(data['projectId']),
+      projectName: _asOptionalString(data['projectName']),
+      unitId: _asOptionalString(data['unitId']),
+      unitName: _asOptionalString(data['unitName']),
+      price: _asNonNegativeDouble(data['price']),
+      notes: _asOptionalString(data['notes']),
+      leadSource: _asEnum(data['leadSource'], AppConstants.allLeadSources),
+      leadSourceNote: _asOptionalString(data['leadSourceNote']),
+      lostReason: _asEnum(data['lostReason'], AppConstants.allLostReasons),
+      lostReasonNote: _asOptionalString(data['lostReasonNote']),
+      nextFollowUpAt: _asDateTime(data['nextFollowUpAt']),
+      followUpType: _asEnum(data['followUpType'], AppConstants.allFollowUpTypes),
+      followUpNote: _asOptionalString(data['followUpNote']),
+      createdAt: _asDateTime(data['createdAt']) ?? fallback,
+      updatedAt: _asDateTime(data['updatedAt']) ?? fallback,
+    );
+  }
+
+  factory Customer.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final fallback = doc.metadata.hasPendingWrites
+        ? DateTime.now()
+        : DateTime.fromMillisecondsSinceEpoch(0);
+    return Customer.fromMap(
+      doc.id,
+      doc.data() ?? const {},
+      fallbackTimestamp: fallback,
     );
   }
 
@@ -68,12 +139,27 @@ class Customer {
       if (email != null && email!.isNotEmpty) 'email': email,
       'salesId': salesId,
       'status': status,
-      if (projectId != null) 'projectId': projectId,
-      if (projectName != null) 'projectName': projectName,
-      if (unitId != null) 'unitId': unitId,
-      if (unitName != null) 'unitName': unitName,
+      if (projectId != null && projectId!.isNotEmpty) 'projectId': projectId,
+      if (projectName != null && projectName!.isNotEmpty)
+        'projectName': projectName,
+      if (unitId != null && unitId!.isNotEmpty) 'unitId': unitId,
+      if (unitName != null && unitName!.isNotEmpty) 'unitName': unitName,
       'price': price,
-      if (notes != null) 'notes': notes,
+      if (notes != null && notes!.isNotEmpty) 'notes': notes,
+      if (leadSource != null && leadSource!.isNotEmpty)
+        'leadSource': leadSource,
+      if (leadSourceNote != null && leadSourceNote!.isNotEmpty)
+        'leadSourceNote': leadSourceNote,
+      if (lostReason != null && lostReason!.isNotEmpty)
+        'lostReason': lostReason,
+      if (lostReasonNote != null && lostReasonNote!.isNotEmpty)
+        'lostReasonNote': lostReasonNote,
+      if (nextFollowUpAt != null)
+        'nextFollowUpAt': Timestamp.fromDate(nextFollowUpAt!),
+      if (followUpType != null && followUpType!.isNotEmpty)
+        'followUpType': followUpType,
+      if (followUpNote != null && followUpNote!.isNotEmpty)
+        'followUpNote': followUpNote,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
     };
@@ -92,7 +178,18 @@ class Customer {
     String? unitName,
     double? price,
     String? notes,
+    String? leadSource,
+    String? leadSourceNote,
+    String? lostReason,
+    String? lostReasonNote,
+    DateTime? nextFollowUpAt,
+    String? followUpType,
+    String? followUpNote,
     DateTime? updatedAt,
+    bool clearNotes = false,
+    bool clearLeadSource = false,
+    bool clearLostReason = false,
+    bool clearFollowUp = false,
   }) {
     return Customer(
       id: id,
@@ -108,9 +205,48 @@ class Customer {
       unitId: unitId ?? this.unitId,
       unitName: unitName ?? this.unitName,
       price: price ?? this.price,
-      notes: notes ?? this.notes,
+      notes: clearNotes ? null : (notes ?? this.notes),
+      leadSource: clearLeadSource ? null : (leadSource ?? this.leadSource),
+      leadSourceNote:
+          clearLeadSource ? null : (leadSourceNote ?? this.leadSourceNote),
+      lostReason: clearLostReason ? null : (lostReason ?? this.lostReason),
+      lostReasonNote:
+          clearLostReason ? null : (lostReasonNote ?? this.lostReasonNote),
+      nextFollowUpAt:
+          clearFollowUp ? null : (nextFollowUpAt ?? this.nextFollowUpAt),
+      followUpType: clearFollowUp ? null : (followUpType ?? this.followUpType),
+      followUpNote: clearFollowUp ? null : (followUpNote ?? this.followUpNote),
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );
+  }
+
+  static String _asString(dynamic value) => value is String ? value : '';
+
+  static String? _asOptionalString(dynamic value) {
+    if (value is String && value.isNotEmpty) return value;
+    return null;
+  }
+
+  static String? _asEnum(dynamic value, List<String> allowed) {
+    if (value is String && allowed.contains(value)) return value;
+    return null;
+  }
+
+  static double _asNonNegativeDouble(dynamic value) {
+    double? parsed;
+    if (value is num) {
+      parsed = value.toDouble();
+    } else if (value is String) {
+      parsed = double.tryParse(value.replaceAll(',', '').trim());
+    }
+    if (parsed == null || !parsed.isFinite || parsed < 0) return 0.0;
+    return parsed;
+  }
+
+  static DateTime? _asDateTime(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    return null;
   }
 }

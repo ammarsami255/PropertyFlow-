@@ -5,7 +5,7 @@ class AppUser {
   final String name;
   final String email;
   final String companyId;
-  final String role; // 'admin' | 'sales'
+  final String role; // 'admin' | 'sales' | '' (fail-closed)
   final bool isActive;
   final DateTime createdAt;
 
@@ -22,17 +22,23 @@ class AppUser {
   bool get isAdmin => role == 'admin';
   bool get isSales => role == 'sales';
 
-  factory AppUser.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data() ?? {};
+  /// Safe map-based deserialization with fail-closed auth defaults ([SEC-14]).
+  /// Missing or malformed `isActive` defaults to `false`; `role` defaults to `''`.
+  factory AppUser.fromMap(String uid, Map<String, dynamic> data) {
     return AppUser(
-      uid: doc.id,
-      name: data['name'] as String? ?? '',
-      email: data['email'] as String? ?? '',
-      companyId: data['companyId'] as String? ?? '',
-      role: data['role'] as String? ?? 'sales',
-      isActive: data['isActive'] as bool? ?? true,
-      createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      uid: uid,
+      name: _asString(data['name']),
+      email: _asString(data['email']),
+      companyId: _asString(data['companyId']),
+      role: _asString(data['role']),
+      isActive: data['isActive'] is bool ? data['isActive'] as bool : false,
+      createdAt: _asDateTime(data['createdAt']) ??
+          DateTime.fromMillisecondsSinceEpoch(0),
     );
+  }
+
+  factory AppUser.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
+    return AppUser.fromMap(doc.id, doc.data() ?? const {});
   }
 
   Map<String, dynamic> toMap() {
@@ -63,5 +69,13 @@ class AppUser {
       isActive: isActive ?? this.isActive,
       createdAt: createdAt ?? this.createdAt,
     );
+  }
+
+  static String _asString(dynamic value) => value is String ? value : '';
+
+  static DateTime? _asDateTime(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    return null;
   }
 }

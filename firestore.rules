@@ -27,78 +27,321 @@ service cloud.firestore {
       return isActive() && getUserData().role == 'admin';
     }
 
-    // Users Collection
+    function isValidActiveCompanyUser(uid, companyId) {
+      return uid is string && uid.size() > 0 && uid.size() <= 128
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.companyId == companyId
+        && get(/databases/$(database)/documents/users/$(uid)).data.isActive == true
+        && get(/databases/$(database)/documents/users/$(uid)).data.role in ['admin', 'sales'];
+    }
+
+    function optStr(d, k, maxLen) {
+      return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= maxLen);
+    }
+
+    function optEnum(d, k, allowed) {
+      return !(k in d) || d[k] == null || d[k] in allowed;
+    }
+
+    function validUserFields(d) {
+      return d.keys().hasOnly(['name', 'email', 'companyId', 'role', 'isActive', 'createdAt'])
+        && d.name is string && d.name.size() <= 120
+        && d.email is string && d.email.size() > 0 && d.email.size() <= 254
+        && d.companyId is string && d.companyId.size() > 0 && d.companyId.size() <= 128
+        && d.role in ['admin', 'sales']
+        && d.isActive is bool
+        && d.createdAt is timestamp;
+    }
+
+    function validLostReasonState(d) {
+      return d.status == 'lost'
+        ? ('lostReason' in d && d.lostReason in [
+            'price_too_high', 'payment_plan', 'location',
+            'not_interested', 'bought_competitor', 'no_answer', 'other'
+          ])
+        : ((!('lostReason' in d) || d.lostReason == null)
+            && (!('lostReasonNote' in d) || d.lostReasonNote == null));
+    }
+
+    function validFollowUpState(d) {
+      return (!('nextFollowUpAt' in d) || d.nextFollowUpAt == null)
+        ? ((!('followUpType' in d) || d.followUpType == null)
+            && (!('followUpNote' in d) || d.followUpNote == null))
+        : (d.nextFollowUpAt is timestamp
+            && 'followUpType' in d
+            && d.followUpType in ['call', 'whatsapp', 'site_visit', 'meeting']);
+    }
+
+    function validCustomerData(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 120
+        && d.phone is string && d.phone.size() >= 8 && d.phone.size() <= 30
+        && optStr(d, 'email', 254)
+        && d.status in ['fresh', 'contacted', 'interested', 'follow_up', 'closed', 'lost']
+        && d.price is number && d.price >= 0 && d.price <= 1000000000000
+        && optStr(d, 'projectId', 128) && optStr(d, 'projectName', 200)
+        && optStr(d, 'unitId', 128) && optStr(d, 'unitName', 200)
+        && optStr(d, 'notes', 2000)
+        && optEnum(d, 'leadSource', [
+          'facebook', 'whatsapp', 'aqarmap', 'referral',
+          'cold_call', 'website', 'walk_in', 'other'
+        ])
+        && optStr(d, 'leadSourceNote', 500)
+        && optEnum(d, 'lostReason', [
+          'price_too_high', 'payment_plan', 'location',
+          'not_interested', 'bought_competitor', 'no_answer', 'other'
+        ])
+        && optStr(d, 'lostReasonNote', 500)
+        && optEnum(d, 'followUpType', ['call', 'whatsapp', 'site_visit', 'meeting'])
+        && optStr(d, 'followUpNote', 500)
+        && validFollowUpState(d);
+    }
+
+    // Users Collection ([SEC-01])
     match /users/{userId} {
       allow read: if isAuthenticated() && (
         request.auth.uid == userId ||
-        (isAdmin() && resource != null && resource.data.companyId == userCompany())
+        (isAdmin() && (resource == null || resource.data.companyId == userCompany()))
       );
 
-      allow create: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        (isAdmin() && request.resource.data.companyId == userCompany())
+      allow create: if isAuthenticated() && validUserFields(request.resource.data) && (
+        // Self-signup: compatible with registerCompanyAdmin (creates user before company)
+        (request.auth.uid == userId
+          && !exists(/databases/$(database)/documents/users/$(userId))
+          && !exists(/databases/$(database)/documents/companies/$(request.resource.data.companyId))
+          && request.resource.data.role == 'admin'
+          && request.resource.data.isActive == true) ||
+        // Admin provisioning sales rep in own company
+        (isAdmin()
+          && request.resource.data.companyId == userCompany()
+          && request.resource.data.role == 'sales'
+          && request.resource.data.isActive == true)
       );
 
-      allow update: if isAuthenticated() && (
-        (isAdmin() && resource != null && resource.data.companyId == userCompany()) ||
-        (request.auth.uid == userId && request.resource.data.companyId == resource.data.companyId)
+      allow update: if isActive() && resource != null && (
+        // Self-update: name only (matches updateUserName)
+        (request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 120) ||
+        // Admin: toggle isActive or update name on same-company sales users only
+        (isAdmin()
+          && userId != request.auth.uid
+          && resource.data.companyId == userCompany()
+          && resource.data.role == 'sales'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'name'])
+          && request.resource.data.isActive is bool
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 120)
       );
 
-      allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
+      allow delete: if false; // Deactivate via isActive=false; preserves audit/lead history
     }
 
     // Companies Collection
     match /companies/{companyId} {
-      allow create: if isAuthenticated();
-      allow read: if isAuthenticated() && (!hasUserDoc() || userCompany() == companyId);
+      allow create: if isAuthenticated()
+        && !exists(/databases/$(database)/documents/companies/$(companyId))
+        && isAdmin()
+        && userCompany() == companyId;
+      allow read: if isAuthenticated() && hasUserDoc() && userCompany() == companyId;
       allow update, delete: if isAdmin() && userCompany() == companyId;
     }
 
     // Company Registry
     match /company_registry/{registryName} {
+      // Required during pre-auth signup uniqueness check in registerCompanyAdmin
       allow read: if true;
-      allow write: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && !exists(/databases/$(database)/documents/company_registry/$(registryName))
+        && isAdmin()
+        && request.resource.data.companyId == userCompany();
+      allow update, delete: if false;
     }
 
     // Projects Collection
     match /projects/{projectId} {
       allow read: if isActive() && (resource == null || resource.data.companyId == userCompany());
-      allow write: if isAdmin() && request.resource.data.companyId == userCompany();
+      allow create: if isAdmin() && request.resource.data.companyId == userCompany();
+      allow update: if isAdmin()
+        && resource != null
+        && resource.data.companyId == userCompany()
+        && request.resource.data.companyId == userCompany();
+      allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
     }
 
     // Units Collection
     match /units/{unitId} {
       allow read: if isActive() && (resource == null || resource.data.companyId == userCompany());
-      allow write: if isAdmin() && request.resource.data.companyId == userCompany();
+      allow create: if isAdmin() && request.resource.data.companyId == userCompany();
+      allow update: if isAdmin()
+        && resource != null
+        && resource.data.companyId == userCompany()
+        && request.resource.data.companyId == userCompany();
+      allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
     }
 
-    // Phone Registry: Deterministic {companyId}_{phoneNormalized}
+    // Phone Registry: Deterministic {companyId}_{phoneNormalized} ([SEC-03], [SEC-06])
     match /phone_registry/{registryId} {
-      allow get: if isActive() && (resource == null || resource.data.companyId == userCompany());
-      allow list: if isAdmin();
-      allow create: if isActive() && request.resource.data.companyId == userCompany();
-      allow update, delete: if isAdmin() && resource.data.companyId == userCompany();
+      function isOwnCompanyRegistryId(id, cid) {
+        return cid.size() > 0 && id.size() > cid.size() + 1 && id[0:cid.size() + 1] == cid + '_';
+      }
+
+      allow get: if isActive()
+        && isOwnCompanyRegistryId(registryId, userCompany())
+        && (resource == null || resource.data.companyId == userCompany());
+
+      allow list: if isAdmin() && resource.data.companyId == userCompany();
+
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly([
+          'companyId', 'phoneNormalized', 'customerId', 'salesId', 'createdAt'
+        ])
+        && request.resource.data.companyId == userCompany()
+        && request.resource.data.phoneNormalized is string
+        && request.resource.data.phoneNormalized.matches('^201[0125][0-9]{8}$')
+        && registryId == userCompany() + '_' + request.resource.data.phoneNormalized
+        && request.resource.data.customerId is string
+        && request.resource.data.customerId.size() > 0
+        && request.resource.data.customerId.size() <= 128
+        && request.resource.data.createdAt == request.time
+        && (isAdmin() || request.resource.data.salesId == request.auth.uid)
+        && isValidActiveCompanyUser(request.resource.data.salesId, userCompany())
+        && getAfter(/databases/$(database)/documents/customers/$(request.resource.data.customerId)).data.companyId == userCompany()
+        && getAfter(/databases/$(database)/documents/customers/$(request.resource.data.customerId)).data.phoneNormalized == request.resource.data.phoneNormalized
+        && getAfter(/databases/$(database)/documents/customers/$(request.resource.data.customerId)).data.salesId == request.resource.data.salesId;
+
+      allow update: if isAdmin()
+        && resource != null
+        && resource.data.companyId == userCompany()
+        && registryId == resource.data.companyId + '_' + resource.data.phoneNormalized
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salesId'])
+        && isValidActiveCompanyUser(request.resource.data.salesId, userCompany());
+
+      allow delete: if false;
     }
 
-    // Customers Collection
+    // Customers Collection ([SEC-02], [SEC-04], [SEC-07])
     match /customers/{customerId} {
       allow get: if isActive() && (
         resource == null ||
         (resource.data.companyId == userCompany() && (isAdmin() || resource.data.salesId == request.auth.uid))
       );
 
-      allow list: if isAdmin();
-      allow list: if isActive() && resource.data.companyId == userCompany() && resource.data.salesId == request.auth.uid;
+      allow list: if isActive()
+        && resource.data.companyId == userCompany()
+        && (isAdmin() || resource.data.salesId == request.auth.uid);
 
-      allow create: if isActive() && request.resource.data.companyId == userCompany() && (
-        isAdmin() || request.resource.data.salesId == request.auth.uid
-      );
+      allow create: if isActive()
+        && request.resource.data.keys().hasOnly([
+          'companyId', 'name', 'phone', 'phoneNormalized', 'email',
+          'salesId', 'status', 'projectId', 'projectName', 'unitId',
+          'unitName', 'price', 'notes', 'leadSource', 'leadSourceNote',
+          'lostReason', 'lostReasonNote', 'nextFollowUpAt', 'followUpType',
+          'followUpNote', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.companyId == userCompany()
+        && request.resource.data.phoneNormalized is string
+        && request.resource.data.phoneNormalized.matches('^201[0125][0-9]{8}$')
+        && (isAdmin() || request.resource.data.salesId == request.auth.uid)
+        && isValidActiveCompanyUser(request.resource.data.salesId, userCompany())
+        && validCustomerData(request.resource.data)
+        && validLostReasonState(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
 
-      allow update: if isActive() && resource != null && resource.data.companyId == userCompany() && (
-        isAdmin() || resource.data.salesId == request.auth.uid
-      );
+      allow update: if isActive()
+        && resource != null
+        && resource.data.companyId == userCompany()
+        && (isAdmin() || resource.data.salesId == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'phone', 'email', 'salesId', 'status', 'projectId',
+          'projectName', 'unitId', 'unitName', 'price', 'notes',
+          'leadSource', 'leadSourceNote', 'lostReason', 'lostReasonNote',
+          'nextFollowUpAt', 'followUpType', 'followUpNote', 'updatedAt'
+        ])
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.phoneNormalized == resource.data.phoneNormalized
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (request.resource.data.salesId == resource.data.salesId
+            || (isAdmin() && isValidActiveCompanyUser(request.resource.data.salesId, userCompany())))
+        && validCustomerData(request.resource.data)
+        && (
+          // Legacy compatibility: allow reassigning/editing an existing 'lost' customer
+          // that lacks lostReason as long as status stays 'lost' and lostReason fields are untouched
+          (request.resource.data.status == resource.data.status
+            && resource.data.status == 'lost'
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lostReason', 'lostReasonNote']))
+          || validLostReasonState(request.resource.data)
+        )
+        && request.resource.data.updatedAt == request.time;
 
       allow delete: if isAdmin() && resource != null && resource.data.companyId == userCompany();
+
+      // Append-only Immutable Activity Timeline ([SEC-05], [SEC-12])
+      match /activities/{activityId} {
+        function parentAfter() {
+          return getAfter(/databases/$(database)/documents/customers/$(customerId)).data;
+        }
+
+        function parentExists() {
+          return exists(/databases/$(database)/documents/customers/$(customerId));
+        }
+
+        function parentNow() {
+          return get(/databases/$(database)/documents/customers/$(customerId)).data;
+        }
+
+        function matchesActorName(name) {
+          let u = getUserData();
+          return name is string && name.size() > 0 && name.size() <= 120
+            && (name == u.name || (u.name == '' && name == u.email));
+        }
+
+        allow read: if isActive()
+          && resource.data.companyId == userCompany()
+          && resource.data.customerId == customerId
+          && parentExists()
+          && parentNow().companyId == userCompany()
+          && (isAdmin() || parentNow().salesId == request.auth.uid);
+
+        allow create: if isActive()
+          && request.resource.data.keys().hasOnly([
+            'companyId', 'customerId', 'type', 'actorId', 'actorName',
+            'summary', 'oldValue', 'newValue', 'createdAt'
+          ])
+          && request.resource.data.companyId == userCompany()
+          && request.resource.data.customerId == customerId
+          && request.resource.data.actorId == request.auth.uid
+          && matchesActorName(request.resource.data.actorName)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.summary is string
+          && request.resource.data.summary.size() > 0
+          && request.resource.data.summary.size() <= 500
+          && (!('oldValue' in request.resource.data)
+              || request.resource.data.oldValue == null
+              || (request.resource.data.oldValue is string && request.resource.data.oldValue.size() <= 200))
+          && (!('newValue' in request.resource.data)
+              || request.resource.data.newValue == null
+              || (request.resource.data.newValue is string && request.resource.data.newValue.size() <= 200))
+          && (
+            (isAdmin() && request.resource.data.type in [
+              'created', 'note', 'call', 'whatsapp', 'site_visit', 'meeting',
+              'status_change', 'price_change', 'follow_up_scheduled',
+              'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated',
+              'reassigned'
+            ]) ||
+            (request.resource.data.type in [
+              'created', 'note', 'call', 'whatsapp', 'site_visit', 'meeting',
+              'status_change', 'price_change', 'follow_up_scheduled',
+              'follow_up_completed', 'follow_up_cleared', 'lost_reason_updated'
+            ])
+          )
+          && parentAfter().companyId == userCompany()
+          && (isAdmin() || parentAfter().salesId == request.auth.uid);
+
+        allow update, delete: if false; // Append-only immutable audit log
+      }
     }
   }
 }
