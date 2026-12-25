@@ -15,6 +15,7 @@ import '../../customers/presentation/widgets/customer_contact_actions.dart';
 import '../../customers/presentation/widgets/export_customers_dialog.dart';
 import '../../notifications/presentation/widgets/notification_bell_button.dart';
 import '../../profile/presentation/profile_screen.dart';
+import '../../properties/presentation/properties_screen.dart';
 
 class SalesDashboard extends ConsumerStatefulWidget {
   const SalesDashboard({super.key});
@@ -37,7 +38,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
   String _selectedStatusFilter = 'all';
   String _selectedLeadSourceFilter = 'all';
   String _selectedFollowUpFilter = 'all';
-  bool _showArchived = false;
+  int _selectedView = 0; // 0: Active, 1: Archived, 2: Properties (read-only)
 
   // [SEC-17]: One-shot guard preventing duplicate sign-out triggers across rebuilds
   bool _isSigningOutDisabled = false;
@@ -420,11 +421,11 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                             count: overdueFollowUps,
                             color: Colors.red.shade700,
                             icon: Icons.warning_amber_rounded,
-                            isActive: !_showArchived &&
+                            isActive: _selectedView == 0 &&
                                 effectiveFollowUpFilter == 'overdue',
                             onTap: () {
                               setState(() {
-                                _showArchived = false;
+                                _selectedView = 0;
                                 _selectedFollowUpFilter =
                                     effectiveFollowUpFilter == 'overdue'
                                         ? 'all'
@@ -437,11 +438,11 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                             count: todayFollowUps,
                             color: Colors.orange.shade800,
                             icon: Icons.today_outlined,
-                            isActive: !_showArchived &&
+                            isActive: _selectedView == 0 &&
                                 effectiveFollowUpFilter == 'today',
                             onTap: () {
                               setState(() {
-                                _showArchived = false;
+                                _selectedView = 0;
                                 _selectedFollowUpFilter =
                                     effectiveFollowUpFilter == 'today'
                                         ? 'all'
@@ -453,35 +454,15 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                       ),
                       const SizedBox(height: 18),
 
-                      // Compact Active / Archived Toggle
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              _buildViewToggleButton(
-                                label: 'العملاء النشطون',
-                                icon: Icons.people_alt_outlined,
-                                isSelected: !_showArchived,
-                                onTap: () =>
-                                    setState(() => _showArchived = false),
-                              ),
-                              _buildViewToggleButton(
-                                label: 'الأرشيف (${archivedCustomers.length})',
-                                icon: Icons.archive_outlined,
-                                isSelected: _showArchived,
-                                onTap: () =>
-                                    setState(() => _showArchived = true),
-                              ),
-                            ],
-                          ),
-                        ),
+                      // Compact View Toggle
+                      _buildViewToggleCard(
+                        archivedCount: archivedCustomers.length,
                       ),
                       const SizedBox(height: 18),
 
-                      if (_showArchived) ...[
+                      if (_selectedView == 2) ...[
+                        const PropertiesScreen(readOnly: true),
+                      ] else if (_selectedView == 1) ...[
                         _buildArchivedSection(
                           context,
                           archivedCustomers: archivedCustomers,
@@ -739,10 +720,80 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
               ),
             );
           },
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (err, _) => Center(
-            child: Text('حدث خطأ في جلب البيانات: $err', style: const TextStyle(color: Colors.red)),
+          loading: () => _buildUnavailableCustomersScaffoldBody(
+            child: _selectedView == 2
+                ? const PropertiesScreen(readOnly: true)
+                : const Padding(
+                    padding: EdgeInsets.all(48),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
           ),
+          error: (err, _) => _buildUnavailableCustomersScaffoldBody(
+            child: _selectedView == 2
+                ? const PropertiesScreen(readOnly: true)
+                : Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Center(
+                      child: Text(
+                        'حدث خطأ في جلب البيانات: $err',
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnavailableCustomersScaffoldBody({required Widget child}) {
+    return SingleChildScrollView(
+      padding: context.screenPadding,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1100),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildViewToggleCard(),
+              const SizedBox(height: 18),
+              child,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildViewToggleCard({int? archivedCount}) {
+    final archiveLabel =
+        archivedCount != null ? 'الأرشيف ($archivedCount)' : 'الأرشيف';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _buildViewToggleButton(
+              label: 'العملاء النشطون',
+              icon: Icons.people_alt_outlined,
+              isSelected: _selectedView == 0,
+              onTap: () => setState(() => _selectedView = 0),
+            ),
+            _buildViewToggleButton(
+              label: archiveLabel,
+              icon: Icons.archive_outlined,
+              isSelected: _selectedView == 1,
+              onTap: () => setState(() => _selectedView = 1),
+            ),
+            _buildViewToggleButton(
+              label: 'المشاريع والوحدات',
+              icon: Icons.apartment_outlined,
+              isSelected: _selectedView == 2,
+              onTap: () => setState(() => _selectedView = 2),
+            ),
+          ],
         ),
       ),
     );

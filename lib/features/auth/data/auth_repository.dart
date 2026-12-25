@@ -207,10 +207,18 @@ class AuthRepository {
     try {
       await _auth.sendPasswordResetEmail(email: trimmed);
     } on FirebaseAuthException catch (e) {
-      if (e.code == 'too-many-requests') {
-        throw const FormatException('تم إرسال عدة طلبات مؤخراً، يرجى المحاولة لاحقاً');
+      switch (e.code) {
+        case 'invalid-email':
+          throw const FormatException('يرجى إدخال بريد إلكتروني صحيح');
+        case 'user-not-found':
+          throw const FormatException('لا يوجد حساب مسجل بهذا البريد الإلكتروني');
+        case 'too-many-requests':
+          throw const FormatException('تم إرسال عدة طلبات مؤخراً، يرجى المحاولة لاحقاً');
+        case 'network-request-failed':
+          throw const FormatException('تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت والمحاولة مرة أخرى');
+        default:
+          throw const FormatException(AppConstants.msgGenericError);
       }
-      throw FormatException(e.message ?? AppConstants.msgGenericError);
     }
   }
 

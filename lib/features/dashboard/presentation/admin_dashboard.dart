@@ -21,9 +21,26 @@ import '../../customers/presentation/widgets/reassign_lead_dialog.dart';
 import '../../notifications/presentation/widgets/notification_bell_button.dart';
 import '../../profile/presentation/profile_screen.dart';
 import '../../properties/data/property_repository.dart';
+import '../../properties/data/shared_property_repository.dart';
 import '../../properties/presentation/properties_screen.dart';
 import '../../sales/presentation/admin_sales_screen.dart';
 import 'fresh_leads_screen.dart';
+
+class _ProjectFilterOption {
+  final String id;
+  final String baseName;
+  final String? developerName;
+  final bool isShared;
+  final String label;
+
+  const _ProjectFilterOption({
+    required this.id,
+    required this.baseName,
+    this.developerName,
+    required this.isShared,
+    required this.label,
+  });
+}
 
 class AdminDashboard extends ConsumerStatefulWidget {
   const AdminDashboard({super.key});
@@ -264,7 +281,105 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     final currentAdmin = ref.watch(currentUserProfileProvider).valueOrNull;
     final allCustomers = ref.watch(adminCustomersProvider).valueOrNull ?? [];
     final salesList = ref.watch(adminSalesListProvider).valueOrNull ?? [];
-    final projectsList = ref.watch(projectsProvider).valueOrNull ?? [];
+    final projectsAsync = ref.watch(projectsProvider);
+    final sharedUnitsAsync = ref.watch(sharedUnitsStreamProvider);
+
+    final optionsById = <String, _ProjectFilterOption>{};
+    for (final p in projectsAsync.valueOrNull ?? const []) {
+      final id = p.id.trim();
+      if (id.isEmpty) continue;
+      final name = p.name.trim();
+      final baseName = name.isNotEmpty ? name : id;
+      optionsById.putIfAbsent(
+        id,
+        () => _ProjectFilterOption(
+          id: id,
+          baseName: baseName,
+          isShared: false,
+          label: baseName,
+        ),
+      );
+    }
+    for (final u in sharedUnitsAsync.valueOrNull ?? const []) {
+      final id = u.sourceProjectId.trim();
+      if (id.isEmpty) continue;
+      final baseName = u.projectName.trim().isNotEmpty
+          ? u.projectName.trim()
+          : 'مشروع عام';
+      final devName = u.developerName.trim();
+      final label = devName.isNotEmpty
+          ? '$baseName ($devName)'
+          : '$baseName (مطور)';
+      optionsById.putIfAbsent(
+        id,
+        () => _ProjectFilterOption(
+          id: id,
+          baseName: baseName,
+          developerName: devName.isNotEmpty ? devName : null,
+          isShared: true,
+          label: label,
+        ),
+      );
+    }
+
+    // Distinguish local/shared entries with identical names or colliding labels
+    // using only grounded fields (source type, developer name, and stable ID).
+    final sharedBaseNames = {
+      for (final opt in optionsById.values)
+        if (opt.isShared) opt.baseName.toLowerCase(),
+    };
+    final qualifiedOptions = optionsById.values.map((opt) {
+      if (!opt.isShared && sharedBaseNames.contains(opt.baseName.toLowerCase())) {
+        return _ProjectFilterOption(
+          id: opt.id,
+          baseName: opt.baseName,
+          developerName: opt.developerName,
+          isShared: opt.isShared,
+          label: '${opt.baseName} (محلي)',
+        );
+      }
+      return opt;
+    }).toList();
+
+    final labelCounts = <String, int>{};
+    for (final opt in qualifiedOptions) {
+      final key = opt.label.trim().toLowerCase();
+      labelCounts[key] = (labelCounts[key] ?? 0) + 1;
+    }
+
+    final projectOptions = qualifiedOptions.map((opt) {
+      final key = opt.label.trim().toLowerCase();
+      if ((labelCounts[key] ?? 0) > 1) {
+        return _ProjectFilterOption(
+          id: opt.id,
+          baseName: opt.baseName,
+          developerName: opt.developerName,
+          isShared: opt.isShared,
+          label: '${opt.label} • ${opt.id}',
+        );
+      }
+      return opt;
+    }).toList()
+      ..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+
+    final String? projectFilterHelperText;
+    if (projectsAsync.isLoading && sharedUnitsAsync.isLoading && projectOptions.isEmpty) {
+      projectFilterHelperText = 'جاري تحميل المشاريع...';
+    } else if (projectsAsync.hasError && sharedUnitsAsync.hasError) {
+      projectFilterHelperText = 'تعذر تحميل المشاريع';
+    } else if (sharedUnitsAsync.hasError) {
+      projectFilterHelperText = 'تعذر تحميل مشاريع المطورين';
+    } else if (projectsAsync.hasError) {
+      projectFilterHelperText = 'تعذر تحميل المشاريع المحلية';
+    } else if (sharedUnitsAsync.isLoading) {
+      projectFilterHelperText = 'جاري مزامنة مشاريع المطورين...';
+    } else if (projectsAsync.isLoading) {
+      projectFilterHelperText = 'جاري تحميل المشاريع المحلية...';
+    } else if (projectOptions.isEmpty) {
+      projectFilterHelperText = 'لا توجد مشاريع متاحة حالياً';
+    } else {
+      projectFilterHelperText = null;
+    }
 
     final canReassign =
         currentAdmin != null && currentAdmin.isActive && currentAdmin.isAdmin;
@@ -437,7 +552,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                     salesMap: salesMap,
                     analyticsUsers: analyticsUsers,
                     allCustomers: allCustomers,
-                    projectsList: projectsList,
+                    projectOptions: projectOptions,
+                    projectFilterHelperText: projectFilterHelperText,
                     activeCustomers: activeCustomers,
                     archivedCustomers: archivedCustomers,
                     canReassign: canReassign,
@@ -575,7 +691,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     required Map<String, String> salesMap,
     required List<AnalyticsUserRef> analyticsUsers,
     required List<Customer> allCustomers,
-    required List<dynamic> projectsList,
+    required List<_ProjectFilterOption> projectOptions,
+    required String? projectFilterHelperText,
     required List<Customer> activeCustomers,
     required List<Customer> archivedCustomers,
     required bool canReassign,
@@ -585,7 +702,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
       case 0:
         return _buildCustomersTab(
           salesMap: salesMap,
-          projectsList: projectsList,
+          projectOptions: projectOptions,
+          projectFilterHelperText: projectFilterHelperText,
           customers: activeCustomers,
           canReassign: canReassign,
           now: now,
@@ -895,7 +1013,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
 
   Widget _buildCustomersTab({
     required Map<String, String> salesMap,
-    required List<dynamic> projectsList,
+    required List<_ProjectFilterOption> projectOptions,
+    required String? projectFilterHelperText,
     required List<Customer> customers,
     required bool canReassign,
     required DateTime now,
@@ -912,7 +1031,7 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
             AppConstants.allStatuses.contains(_selectedStatusFilter)
         ? _selectedStatusFilter
         : 'all';
-    final projectIds = {for (final p in projectsList) p.id as String};
+    final projectIds = {for (final p in projectOptions) p.id};
     final effectiveProjectFilter =
         _selectedProjectFilter == 'all' || projectIds.contains(_selectedProjectFilter)
             ? _selectedProjectFilter
@@ -1146,23 +1265,27 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                           ),
                         ),
 
-                        // Project Filter (preserved as existing company projects)
+                        // Project Filter (local + synchronized developer projects)
                         SizedBox(
                           width: fieldWidth,
                           child: DropdownButtonFormField<String>(
                             value: effectiveProjectFilter,
                             isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'المشروع'),
+                            decoration: InputDecoration(
+                              labelText: 'المشروع',
+                              helperText: projectFilterHelperText,
+                              helperMaxLines: 2,
+                            ),
                             items: [
                               const DropdownMenuItem(
                                 value: 'all',
                                 child: Text('جميع المشاريع'),
                               ),
-                              ...projectsList.map(
+                              ...projectOptions.map(
                                 (p) => DropdownMenuItem(
-                                  value: p.id as String,
+                                  value: p.id,
                                   child: Text(
-                                    p.name as String,
+                                    p.label,
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),

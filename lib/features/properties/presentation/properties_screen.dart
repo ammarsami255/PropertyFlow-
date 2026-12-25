@@ -12,7 +12,12 @@ import '../domain/property_models.dart';
 import '../domain/shared_unit_model.dart';
 
 class PropertiesScreen extends ConsumerStatefulWidget {
-  const PropertiesScreen({super.key});
+  final bool readOnly;
+
+  const PropertiesScreen({
+    super.key,
+    this.readOnly = false,
+  });
 
   @override
   ConsumerState<PropertiesScreen> createState() => _PropertiesScreenState();
@@ -34,7 +39,14 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
     super.dispose();
   }
 
+  bool get _isReadOnly {
+    if (widget.readOnly) return true;
+    final user = ref.read(currentUserProfileProvider).valueOrNull;
+    return !(user != null && user.isAdmin && user.isActive);
+  }
+
   Future<void> _openAddProjectDialog() async {
+    if (_isReadOnly) return;
     final nameCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
 
@@ -83,6 +95,7 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
   }
 
   Future<void> _openAddUnitDialog(List<Project> projects) async {
+    if (_isReadOnly) return;
     if (projects.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('يجب إضافة مشروع أولاً قبل إضافة الوحدات')),
@@ -177,6 +190,10 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
 
   @override
   Widget build(BuildContext context) {
+    final currentUser = ref.watch(currentUserProfileProvider).valueOrNull;
+    final effectiveReadOnly = widget.readOnly ||
+        !(currentUser != null && currentUser.isAdmin && currentUser.isActive);
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Column(
@@ -194,33 +211,63 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
                 children: [
                   const Icon(Icons.domain_verification, color: AppTheme.primaryColor, size: 28),
                   const SizedBox(width: 8),
-                  Text(
-                    'المشاريع والوحدات العقارية',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  Flexible(
+                    child: Text(
+                      'المشاريع والوحدات العقارية',
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+              if (effectiveReadOnly)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primaryColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AppTheme.primaryColor.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.visibility_outlined, size: 16, color: AppTheme.primaryColor),
+                      SizedBox(width: 6),
+                      Text(
+                        'عرض فقط',
+                        style: TextStyle(
+                          color: AppTheme.primaryColor,
+                          fontSize: 12,
                           fontWeight: FontWeight.bold,
                         ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.add_business, size: 18),
-                    label: const Text('إضافة مشروع محلي'),
-                    onPressed: _openAddProjectDialog,
-                  ),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.meeting_room_outlined, size: 18),
-                    label: const Text('إضافة وحدة محلية'),
-                    onPressed: () {
-                      final projects = ref.read(projectsProvider).value ?? [];
-                      _openAddUnitDialog(projects);
-                    },
-                  ),
-                ],
-              ),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.add_business, size: 18),
+                      label: const Text('إضافة مشروع محلي'),
+                      onPressed: _openAddProjectDialog,
+                    ),
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.meeting_room_outlined, size: 18),
+                      label: const Text('إضافة وحدة محلية'),
+                      onPressed: () {
+                        final projects = ref.read(projectsProvider).value ?? [];
+                        _openAddUnitDialog(projects);
+                      },
+                    ),
+                  ],
+                ),
             ],
           ),
           const SizedBox(height: 16),
@@ -258,7 +305,7 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
               if (_tabController.index == 0) {
                 return _buildSynchronizedDeveloperView();
               } else {
-                return _buildLocalUnitsView();
+                return _buildLocalUnitsView(effectiveReadOnly: effectiveReadOnly);
               }
             },
           ),
@@ -670,7 +717,7 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
   // ---------------------------------------------------------------------------
   // LOCAL INTERNAL UNITS VIEW (PRESERVED ORIGINAL FUNCTIONALITY)
   // ---------------------------------------------------------------------------
-  Widget _buildLocalUnitsView() {
+  Widget _buildLocalUnitsView({required bool effectiveReadOnly}) {
     final projectsAsync = ref.watch(projectsProvider);
     final unitsAsync = ref.watch(allUnitsProvider);
     final currencyFormatter = NumberFormat('#,###');
@@ -690,9 +737,12 @@ class _PropertiesScreenState extends ConsumerState<PropertiesScreen>
                   children: [
                     Icon(Icons.apartment, size: 48, color: Colors.grey.shade400),
                     const SizedBox(height: 12),
-                    const Text(
-                      'لا توجد مشاريع داخلية مضافة حتى الآن. يمكنك إضافة مشروع جديد للبدء.',
-                      style: TextStyle(color: Colors.grey, fontSize: 16),
+                    Text(
+                      effectiveReadOnly
+                          ? 'لا توجد مشاريع داخلية مضافة حتى الآن.'
+                          : 'لا توجد مشاريع داخلية مضافة حتى الآن. يمكنك إضافة مشروع جديد للبدء.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.grey, fontSize: 16),
                     ),
                   ],
                 ),

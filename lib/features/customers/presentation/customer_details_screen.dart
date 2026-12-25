@@ -4,9 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../../core/constants/app_constants.dart';
+import '../../../core/constants/shared_integration_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/responsive_utils.dart';
 import '../../auth/data/auth_repository.dart';
+import '../../properties/data/shared_property_repository.dart';
+import '../../properties/domain/shared_unit_model.dart';
 import '../data/customer_repository.dart';
 import '../domain/customer_model.dart';
 import 'add_customer_dialog.dart';
@@ -803,6 +806,8 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                                   ],
                                 ),
 
+                                _DeletedUnitNotice(customer: liveCustomer),
+
                                 // Lost Reason Display
                                 if (liveCustomer.status ==
                                         AppConstants.statusLost ||
@@ -1528,6 +1533,83 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DeletedUnitNotice extends ConsumerWidget {
+  final Customer customer;
+
+  const _DeletedUnitNotice({required this.customer});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final targetUnitId = customer.unitId?.trim() ?? '';
+    if (targetUnitId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final sharedUnitsAsync = ref.watch(sharedUnitsStreamProvider);
+    final units = sharedUnitsAsync.valueOrNull;
+    if (units == null || units.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final targetProjectId = customer.projectId?.trim() ?? '';
+    final sourceMatches = <SharedUnitModel>[];
+    final fallbackIdMatches = <SharedUnitModel>[];
+
+    for (final u in units) {
+      final matchesProject = targetProjectId.isEmpty ||
+          u.sourceProjectId.isEmpty ||
+          u.sourceProjectId == targetProjectId;
+      if (!matchesProject) continue;
+
+      if (u.sourceUnitId.isNotEmpty && u.sourceUnitId == targetUnitId) {
+        sourceMatches.add(u);
+      } else if (u.id == targetUnitId) {
+        fallbackIdMatches.add(u);
+      }
+    }
+
+    final candidates =
+        sourceMatches.isNotEmpty ? sourceMatches : fallbackIdMatches;
+    final hasDeletedMatch = candidates.any((u) => u.isDeleted);
+
+    if (!hasDeletedMatch) {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.red.shade50,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.red.shade300),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.warning_amber_rounded,
+              color: Colors.red.shade700,
+              size: 22,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                SharedIntegrationConstants.msgUnitDeletedByDeveloper,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.red.shade900,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
