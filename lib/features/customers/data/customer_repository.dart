@@ -519,6 +519,7 @@ class CustomerRepository {
     }
     return _activitiesCol(trimmedCustomerId)
         .where('companyId', isEqualTo: trimmedCompanyId)
+        .where('customerId', isEqualTo: trimmedCustomerId)
         .snapshots()
         .map((snapshot) {
       final list = snapshot.docs
