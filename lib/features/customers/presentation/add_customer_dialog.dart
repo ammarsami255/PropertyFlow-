@@ -48,7 +48,11 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
   final _leadSourceNoteController = TextEditingController();
   final _lostReasonNoteController = TextEditingController();
   final _followUpNoteController = TextEditingController();
+  final _manualDeveloperController = TextEditingController();
+  final _manualProjectController = TextEditingController();
+  final _manualUnitController = TextEditingController();
 
+  bool _manualPropertyEntry = false;
   String? _selectedDeveloper;
   String? _selectedProjectName;
   SharedUnitModel? _selectedSharedUnit;
@@ -130,16 +134,25 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
       _preservedUnitName =
           initial.unitName?.trim().isNotEmpty == true ? initial.unitName!.trim() : null;
 
-      _keepPreservedProject =
-          _preservedProjectId != null || _preservedProjectName != null;
-      _keepPreservedUnit =
-          _preservedUnitId != null || _preservedUnitName != null;
+      final isManualExisting = _preservedProjectId == null &&
+          _preservedUnitId == null &&
+          (_preservedProjectName != null || _preservedUnitName != null);
+      if (isManualExisting) {
+        _manualPropertyEntry = true;
+        _manualProjectController.text = _preservedProjectName ?? '';
+        _manualUnitController.text = _preservedUnitName ?? '';
+      } else {
+        _keepPreservedProject =
+            _preservedProjectId != null || _preservedProjectName != null;
+        _keepPreservedUnit =
+            _preservedUnitId != null || _preservedUnitName != null;
 
-      if (_keepPreservedProject) {
-        _selectedProjectName = _preservedProjectName ?? _legacyProjectKey;
-      }
-      if (_keepPreservedUnit) {
-        _selectedUnitKey = _legacyUnitKey;
+        if (_keepPreservedProject) {
+          _selectedProjectName = _preservedProjectName ?? _legacyProjectKey;
+        }
+        if (_keepPreservedUnit) {
+          _selectedUnitKey = _legacyUnitKey;
+        }
       }
       if (initial.isArchived) {
         _errorMessage = AppConstants.msgCannotEditArchived;
@@ -159,6 +172,9 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
     _leadSourceNoteController.dispose();
     _lostReasonNoteController.dispose();
     _followUpNoteController.dispose();
+    _manualDeveloperController.dispose();
+    _manualProjectController.dispose();
+    _manualUnitController.dispose();
     super.dispose();
   }
 
@@ -291,44 +307,64 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
 
     final String? pId;
     final String? pName;
-    if (_selectedProjectName == null) {
-      pId = null;
-      pName = null;
-    } else if (_isEditMode &&
-        _keepPreservedProject &&
-        (_selectedProjectName == _legacyProjectKey ||
-            _selectedProjectName == _preservedProjectName)) {
-      pId = _preservedProjectId;
-      pName = _preservedProjectName;
-    } else {
-      pId = _selectedSharedUnit?.sourceProjectId ??
-          matchingSharedProject?.sourceProjectId ??
-          _selectedProject?.id;
-      pName = _selectedSharedUnit?.projectName ??
-          (_selectedProjectName == _legacyProjectKey
-              ? null
-              : _selectedProjectName) ??
-          _selectedProject?.name;
-    }
-
     final String? uId;
     final String? uName;
-    if (_selectedUnitKey == null) {
+
+    if (_manualPropertyEntry) {
+      final manualDev = _manualDeveloperController.text.trim();
+      final manualProj = _manualProjectController.text.trim();
+      final manualUnit = _manualUnitController.text.trim();
+      final combinedUnit = (manualDev.isNotEmpty && manualUnit.isNotEmpty)
+          ? '$manualDev - $manualUnit'
+          : (manualUnit.isNotEmpty
+              ? manualUnit
+              : (manualDev.isNotEmpty ? manualDev : null));
+      if (combinedUnit != null && combinedUnit.length > 200) {
+        setState(() => _errorMessage = AppConstants.msgTextTooLong);
+        return;
+      }
+      pId = null;
+      pName = manualProj.isNotEmpty ? manualProj : null;
       uId = null;
-      uName = null;
-    } else if (_isEditMode &&
-        _keepPreservedUnit &&
-        _selectedUnitKey == _legacyUnitKey) {
-      uId = _preservedUnitId;
-      uName = _preservedUnitName;
-    } else if (_selectedSharedUnit != null) {
-      uId = _selectedSharedUnit!.sourceUnitId;
-      uName = _selectedSharedUnit!.developerName.isNotEmpty
-          ? '${_selectedSharedUnit!.developerName} - ${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})'
-          : '${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})';
+      uName = combinedUnit;
     } else {
-      uId = _selectedUnit?.id;
-      uName = _selectedUnit?.name;
+      if (_selectedProjectName == null) {
+        pId = null;
+        pName = null;
+      } else if (_isEditMode &&
+          _keepPreservedProject &&
+          (_selectedProjectName == _legacyProjectKey ||
+              _selectedProjectName == _preservedProjectName)) {
+        pId = _preservedProjectId;
+        pName = _preservedProjectName;
+      } else {
+        pId = _selectedSharedUnit?.sourceProjectId ??
+            matchingSharedProject?.sourceProjectId ??
+            _selectedProject?.id;
+        pName = _selectedSharedUnit?.projectName ??
+            (_selectedProjectName == _legacyProjectKey
+                ? null
+                : _selectedProjectName) ??
+            _selectedProject?.name;
+      }
+
+      if (_selectedUnitKey == null) {
+        uId = null;
+        uName = null;
+      } else if (_isEditMode &&
+          _keepPreservedUnit &&
+          _selectedUnitKey == _legacyUnitKey) {
+        uId = _preservedUnitId;
+        uName = _preservedUnitName;
+      } else if (_selectedSharedUnit != null) {
+        uId = _selectedSharedUnit!.sourceUnitId;
+        uName = _selectedSharedUnit!.developerName.isNotEmpty
+            ? '${_selectedSharedUnit!.developerName} - ${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})'
+            : '${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})';
+      } else {
+        uId = _selectedUnit?.id;
+        uName = _selectedUnit?.name;
+      }
     }
 
     if (!_isEditMode && _addInitialFollowUp) {
@@ -1100,21 +1136,216 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
                     const SizedBox(height: 14),
                   ],
 
-                  // Cascading Selection: Developer -> Project -> Unit
-                  developerField,
-                  const SizedBox(height: 14),
-                  if (isMobile) ...[
-                    projectField,
-                    const SizedBox(height: 14),
-                    unitField,
-                  ] else ...[
-                    Row(
-                      children: [
-                        Expanded(child: projectField),
-                        const SizedBox(width: 12),
-                        Expanded(child: unitField),
+                  // Property Selection Mode Toggle: Database vs Manual Entry
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ChoiceChip(
+                        avatar: const Icon(Icons.storage_outlined, size: 16),
+                        label: const Text('من قاعدة البيانات'),
+                        selected: !_manualPropertyEntry,
+                        onSelected: _isSubmitting
+                            ? null
+                            : (selected) {
+                                if (selected) {
+                                  setState(() => _manualPropertyEntry = false);
+                                }
+                              },
+                      ),
+                      ChoiceChip(
+                        avatar: const Icon(Icons.edit_outlined, size: 16),
+                        label: const Text('إدخال يدوي'),
+                        selected: _manualPropertyEntry,
+                        onSelected: _isSubmitting
+                            ? null
+                            : (selected) {
+                                if (selected) {
+                                  setState(() {
+                                    _manualPropertyEntry = true;
+                                    if (_manualDeveloperController.text
+                                            .trim()
+                                            .isEmpty &&
+                                        effectiveDeveloper != null) {
+                                      _manualDeveloperController.text =
+                                          effectiveDeveloper;
+                                    }
+                                    if (_manualProjectController.text
+                                            .trim()
+                                            .isEmpty &&
+                                        _selectedProjectName != null &&
+                                        _selectedProjectName !=
+                                            _legacyProjectKey) {
+                                      _manualProjectController.text =
+                                          _selectedProjectName!;
+                                    }
+                                    if (_manualUnitController.text
+                                            .trim()
+                                            .isEmpty &&
+                                        _selectedSharedUnit != null) {
+                                      _manualUnitController.text =
+                                          _selectedSharedUnit!.unitType
+                                                  .isNotEmpty
+                                              ? '${_selectedSharedUnit!.unitNumber} (${_selectedSharedUnit!.unitType})'
+                                              : _selectedSharedUnit!.unitNumber;
+                                    }
+                                  });
+                                }
+                              },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  if (_manualPropertyEntry) ...[
+                    TextFormField(
+                      controller: _manualDeveloperController,
+                      enabled: !_isSubmitting,
+                      maxLength: 100,
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(100),
                       ],
+                      decoration: const InputDecoration(
+                        labelText: 'المطور العقاري (يدوي - اختياري)',
+                        hintText: 'مثال: إعمار مصر أو بالم هيلز',
+                        prefixIcon: Icon(Icons.business_outlined, size: 20),
+                        counterText: '',
+                      ),
+                      validator: (val) {
+                        final dev = (val ?? '').trim();
+                        final unit = _manualUnitController.text.trim();
+                        final combinedLen =
+                            (dev.isNotEmpty && unit.isNotEmpty)
+                                ? dev.length + 3 + unit.length
+                                : dev.length;
+                        if (combinedLen > 200) {
+                          return AppConstants.msgTextTooLong;
+                        }
+                        return null;
+                      },
                     ),
+                    const SizedBox(height: 14),
+                    if (isMobile) ...[
+                      TextFormField(
+                        controller: _manualProjectController,
+                        enabled: !_isSubmitting,
+                        maxLength: 200,
+                        inputFormatters: [
+                          LengthLimitingTextInputFormatter(200),
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'المشروع (يدوي - اختياري)',
+                          hintText: 'اكتب اسم المشروع',
+                          prefixIcon: Icon(Icons.apartment_outlined, size: 20),
+                          counterText: '',
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        controller: _manualUnitController,
+                        enabled: !_isSubmitting,
+                        maxLength: 200,
+                        inputFormatters: [
+                          LengthLimitingTextInputFormatter(200),
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'الوحدة (يدوي - اختياري)',
+                          hintText: 'مثال: شقة 102 - 150 م²',
+                          prefixIcon: Icon(
+                            Icons.meeting_room_outlined,
+                            size: 20,
+                          ),
+                          counterText: '',
+                        ),
+                        validator: (val) {
+                          final unit = (val ?? '').trim();
+                          final dev = _manualDeveloperController.text.trim();
+                          final combinedLen =
+                              (dev.isNotEmpty && unit.isNotEmpty)
+                                  ? dev.length + 3 + unit.length
+                                  : unit.length;
+                          if (combinedLen > 200) {
+                            return AppConstants.msgTextTooLong;
+                          }
+                          return null;
+                        },
+                      ),
+                    ] else ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _manualProjectController,
+                              enabled: !_isSubmitting,
+                              maxLength: 200,
+                              inputFormatters: [
+                                LengthLimitingTextInputFormatter(200),
+                              ],
+                              decoration: const InputDecoration(
+                                labelText: 'المشروع (يدوي - اختياري)',
+                                hintText: 'اكتب اسم المشروع',
+                                prefixIcon: Icon(
+                                  Icons.apartment_outlined,
+                                  size: 20,
+                                ),
+                                counterText: '',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _manualUnitController,
+                              enabled: !_isSubmitting,
+                              maxLength: 200,
+                              inputFormatters: [
+                                LengthLimitingTextInputFormatter(200),
+                              ],
+                              decoration: const InputDecoration(
+                                labelText: 'الوحدة (يدوي - اختياري)',
+                                hintText: 'مثال: شقة 102 - 150 م²',
+                                prefixIcon: Icon(
+                                  Icons.meeting_room_outlined,
+                                  size: 20,
+                                ),
+                                counterText: '',
+                              ),
+                              validator: (val) {
+                                final unit = (val ?? '').trim();
+                                final dev =
+                                    _manualDeveloperController.text.trim();
+                                final combinedLen =
+                                    (dev.isNotEmpty && unit.isNotEmpty)
+                                        ? dev.length + 3 + unit.length
+                                        : unit.length;
+                                if (combinedLen > 200) {
+                                  return AppConstants.msgTextTooLong;
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ] else ...[
+                    // Cascading Selection: Developer -> Project -> Unit
+                    developerField,
+                    const SizedBox(height: 14),
+                    if (isMobile) ...[
+                      projectField,
+                      const SizedBox(height: 14),
+                      unitField,
+                    ] else ...[
+                      Row(
+                        children: [
+                          Expanded(child: projectField),
+                          const SizedBox(width: 12),
+                          Expanded(child: unitField),
+                        ],
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 14),
 
