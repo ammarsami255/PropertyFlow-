@@ -43,6 +43,31 @@ service cloud.firestore {
       return !(k in d) || d[k] == null || d[k] in allowed;
     }
 
+    function optTimestamp(d, k) {
+      return !(k in d) || d[k] == null || d[k] is timestamp;
+    }
+
+    function validForwardTimestampsOnCreate(d) {
+      return (!('firstContactedAt' in d) || d.firstContactedAt == null || d.firstContactedAt == request.time)
+        && (!('closedAt' in d) || d.closedAt == null || (d.status == 'closed' && d.closedAt == request.time))
+        && (!('lostAt' in d) || d.lostAt == null || (d.status == 'lost' && d.lostAt == request.time));
+    }
+
+    function validForwardTimestampsOnUpdate(req, res, changed) {
+      return (!changed.hasAny(['firstContactedAt'])
+          || (res.get('firstContactedAt', null) == null
+              && 'firstContactedAt' in req
+              && req.firstContactedAt == request.time))
+        && (!changed.hasAny(['closedAt'])
+          || ((!('closedAt' in req) || req.closedAt == null)
+              ? req.status != 'closed'
+              : (res.status != 'closed' && req.status == 'closed' && req.closedAt == request.time)))
+        && (!changed.hasAny(['lostAt'])
+          || ((!('lostAt' in req) || req.lostAt == null)
+              ? req.status != 'lost'
+              : (res.status != 'lost' && req.status == 'lost' && req.lostAt == request.time)));
+    }
+
     function validUserFields(d) {
       return d.keys().hasOnly(['name', 'email', 'companyId', 'role', 'isActive', 'createdAt'])
         && d.name is string && d.name.size() <= 120
@@ -107,6 +132,9 @@ service cloud.firestore {
         && optStr(d, 'lostReasonNote', 500)
         && optEnum(d, 'followUpType', ['call', 'whatsapp', 'site_visit', 'meeting'])
         && optStr(d, 'followUpNote', 500)
+        && optTimestamp(d, 'firstContactedAt')
+        && optTimestamp(d, 'closedAt')
+        && optTimestamp(d, 'lostAt')
         && validFollowUpState(d)
         && validArchiveState(d);
     }
@@ -276,7 +304,8 @@ service cloud.firestore {
           'projectId', 'projectName', 'unitId', 'unitName', 'price', 'notes',
           'leadSource', 'leadSourceNote', 'lostReason', 'lostReasonNote',
           'nextFollowUpAt', 'followUpType', 'followUpNote',
-          'isArchived', 'archivedAt', 'archivedBy', 'updatedAt'
+          'isArchived', 'archivedAt', 'archivedBy',
+          'firstContactedAt', 'closedAt', 'lostAt', 'updatedAt'
         ])
         && req.companyId == res.companyId
         && req.createdAt == res.createdAt
@@ -286,6 +315,7 @@ service cloud.firestore {
         && (req.salesId == res.salesId
             || (isAdm && isValidActiveCompanyUser(req.salesId, u.companyId)))
         && validCustomerData(req)
+        && validForwardTimestampsOnUpdate(req, res, changed)
         && ((req.status == res.status
               && res.status == 'lost'
               && !changed.hasAny(['lostReason', 'lostReasonNote']))
@@ -314,7 +344,7 @@ service cloud.firestore {
           'unitName', 'price', 'notes', 'leadSource', 'leadSourceNote',
           'lostReason', 'lostReasonNote', 'nextFollowUpAt', 'followUpType',
           'followUpNote', 'isArchived', 'archivedAt', 'archivedBy',
-          'createdAt', 'updatedAt'
+          'firstContactedAt', 'closedAt', 'lostAt', 'createdAt', 'updatedAt'
         ])
         && request.resource.data.companyId == userCompany()
         && request.resource.data.phoneNormalized is string
@@ -322,6 +352,7 @@ service cloud.firestore {
         && (isAdmin() || request.resource.data.salesId == request.auth.uid)
         && isValidActiveCompanyUser(request.resource.data.salesId, userCompany())
         && validCustomerData(request.resource.data)
+        && validForwardTimestampsOnCreate(request.resource.data)
         && validLostReasonState(request.resource.data)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;

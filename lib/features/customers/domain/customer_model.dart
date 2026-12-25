@@ -26,6 +26,9 @@ class Customer {
   final bool isArchived;
   final DateTime? archivedAt;
   final String? archivedBy;
+  final DateTime? firstContactedAt;
+  final DateTime? closedAt;
+  final DateTime? lostAt;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -54,6 +57,9 @@ class Customer {
     this.isArchived = false,
     this.archivedAt,
     this.archivedBy,
+    this.firstContactedAt,
+    this.closedAt,
+    this.lostAt,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -123,6 +129,9 @@ class Customer {
       isArchived: data['isArchived'] == true,
       archivedAt: _asDateTime(data['archivedAt']),
       archivedBy: _asOptionalString(data['archivedBy']),
+      firstContactedAt: _asDateTime(data['firstContactedAt']),
+      closedAt: _asDateTime(data['closedAt']),
+      lostAt: _asDateTime(data['lostAt']),
       createdAt: _asDateTime(data['createdAt']) ?? fallback,
       updatedAt: _asDateTime(data['updatedAt']) ?? fallback,
     );
@@ -173,6 +182,10 @@ class Customer {
       if (archivedAt != null) 'archivedAt': Timestamp.fromDate(archivedAt!),
       if (archivedBy != null && archivedBy!.isNotEmpty)
         'archivedBy': archivedBy,
+      if (firstContactedAt != null)
+        'firstContactedAt': Timestamp.fromDate(firstContactedAt!),
+      if (closedAt != null) 'closedAt': Timestamp.fromDate(closedAt!),
+      if (lostAt != null) 'lostAt': Timestamp.fromDate(lostAt!),
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
     };
@@ -201,6 +214,9 @@ class Customer {
     bool? isArchived,
     DateTime? archivedAt,
     String? archivedBy,
+    DateTime? firstContactedAt,
+    DateTime? closedAt,
+    DateTime? lostAt,
     DateTime? updatedAt,
     bool clearEmail = false,
     bool clearProject = false,
@@ -210,6 +226,8 @@ class Customer {
     bool clearLostReason = false,
     bool clearFollowUp = false,
     bool clearArchive = false,
+    bool clearClosedAt = false,
+    bool clearLostAt = false,
   }) {
     return Customer(
       id: id,
@@ -239,6 +257,10 @@ class Customer {
       isArchived: clearArchive ? false : (isArchived ?? this.isArchived),
       archivedAt: clearArchive ? null : (archivedAt ?? this.archivedAt),
       archivedBy: clearArchive ? null : (archivedBy ?? this.archivedBy),
+      // Write-once: never cleared or overwritten once set.
+      firstContactedAt: this.firstContactedAt ?? firstContactedAt,
+      closedAt: clearClosedAt ? null : (closedAt ?? this.closedAt),
+      lostAt: clearLostAt ? null : (lostAt ?? this.lostAt),
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );

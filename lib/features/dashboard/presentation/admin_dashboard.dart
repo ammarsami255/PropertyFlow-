@@ -5,6 +5,8 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/responsive_utils.dart';
+import '../../analytics/domain/team_analytics_models.dart';
+import '../../analytics/presentation/team_analytics_screen.dart';
 import '../../auth/data/auth_repository.dart';
 import '../../auth/domain/user_model.dart';
 import '../../auth/presentation/login_screen.dart';
@@ -61,12 +63,16 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
     super.dispose();
   }
 
-  String _formatUserLabel(AppUser user) {
+  String _rawUserLabel(AppUser user) {
     final name = user.name.trim();
     final email = user.email.trim();
-    final base = name.isNotEmpty
+    return name.isNotEmpty
         ? name
         : (email.isNotEmpty ? email : AppConstants.msgUnknownEmployee);
+  }
+
+  String _formatUserLabel(AppUser user) {
+    final base = _rawUserLabel(user);
     return user.isActive ? base : '$base (معطل)';
   }
 
@@ -264,11 +270,26 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
         currentAdmin != null && currentAdmin.isActive && currentAdmin.isAdmin;
 
     final Map<String, String> salesMap = {};
+    final List<AnalyticsUserRef> analyticsUsers = [];
     if (currentAdmin != null) {
       salesMap[currentAdmin.uid] = _formatUserLabel(currentAdmin);
+      analyticsUsers.add(
+        AnalyticsUserRef(
+          uid: currentAdmin.uid,
+          displayName: _rawUserLabel(currentAdmin),
+          isActive: currentAdmin.isActive,
+        ),
+      );
     }
     for (final s in salesList) {
       salesMap[s.uid] = _formatUserLabel(s);
+      analyticsUsers.add(
+        AnalyticsUserRef(
+          uid: s.uid,
+          displayName: _rawUserLabel(s),
+          isActive: s.isActive,
+        ),
+      );
     }
 
     final now = DateTime.now();
@@ -399,6 +420,12 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                             'الأرشيف (${archivedCustomers.length})',
                             Icons.archive_outlined,
                           ),
+                          if (canReassign)
+                            _buildTabButton(
+                              5,
+                              'التحليلات',
+                              Icons.bar_chart_outlined,
+                            ),
                         ],
                       ),
                     ),
@@ -408,6 +435,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                   // 3. Tab Body
                   _buildTabContent(
                     salesMap: salesMap,
+                    analyticsUsers: analyticsUsers,
+                    allCustomers: allCustomers,
                     projectsList: projectsList,
                     activeCustomers: activeCustomers,
                     archivedCustomers: archivedCustomers,
@@ -544,6 +573,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
 
   Widget _buildTabContent({
     required Map<String, String> salesMap,
+    required List<AnalyticsUserRef> analyticsUsers,
+    required List<Customer> allCustomers,
     required List<dynamic> projectsList,
     required List<Customer> activeCustomers,
     required List<Customer> archivedCustomers,
@@ -570,6 +601,13 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
           salesMap: salesMap,
           archivedCustomers: archivedCustomers,
           canRestore: canReassign,
+        );
+      case 5:
+        if (!canReassign) return const SizedBox.shrink();
+        return TeamAnalyticsScreen(
+          customers: allCustomers,
+          salesUsers: analyticsUsers,
+          canAccess: canReassign,
         );
       default:
         return const SizedBox();

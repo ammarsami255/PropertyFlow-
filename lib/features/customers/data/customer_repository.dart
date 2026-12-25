@@ -62,6 +62,39 @@ class CustomerRepository {
       _customersCol.doc(customerId).collection(AppConstants.colActivities);
 
   // ---------------------------------------------------------------------------
+  // Feature 5: Forward-only operational timestamp constants
+  // ---------------------------------------------------------------------------
+
+  static const Set<String> contactedStatuses = {
+    AppConstants.statusContacted,
+    AppConstants.statusInterested,
+    AppConstants.statusFollowUp,
+    AppConstants.statusClosed,
+  };
+
+  /// Confirmed contact activity types that stamp write-once `firstContactedAt`.
+  /// Excludes unconfirmed attempts (`call_attempt`, `whatsapp_attempt`) and `note`.
+  static const Set<String> confirmedContactActivityTypes = {
+    AppConstants.activityCall,
+    AppConstants.activityWhatsapp,
+    AppConstants.activitySiteVisit,
+    AppConstants.activityMeeting,
+  };
+
+  /// Whether logging [activityType] should stamp write-once `firstContactedAt`
+  /// on [liveCustomer]. Restricted to `fresh` leads so legacy already-contacted
+  /// or closed leads are never backfilled with late timestamps.
+  @visibleForTesting
+  static bool shouldStampFirstContactOnActivity({
+    required Customer liveCustomer,
+    required String activityType,
+  }) {
+    return liveCustomer.firstContactedAt == null &&
+        liveCustomer.status == AppConstants.statusFresh &&
+        confirmedContactActivityTypes.contains(activityType);
+  }
+
+  // ---------------------------------------------------------------------------
   // Pure helpers (exposed for thorough unit testing)
   // ---------------------------------------------------------------------------
 
@@ -343,6 +376,55 @@ class CustomerRepository {
       map['lostReasonNote'] = FieldValue.delete();
     }
 
+    // Feature 5: Forward-only operational timestamps on status transitions.
+    // Never backfill legacy customers already past `fresh` or already closed/lost.
+    if (map.containsKey('status')) {
+      final effectivePrevStatus = current?.status ?? baseline?.status;
+      final existingFirstContactedAt =
+          current?.firstContactedAt ?? baseline?.firstContactedAt;
+
+      if (effectivePrevStatus == AppConstants.statusFresh &&
+          existingFirstContactedAt == null &&
+          contactedStatuses.contains(cleanStatus)) {
+        map['firstContactedAt'] = FieldValue.serverTimestamp();
+      }
+
+      if (cleanStatus == AppConstants.statusClosed) {
+        if (effectivePrevStatus != AppConstants.statusClosed) {
+          map['closedAt'] = FieldValue.serverTimestamp();
+        }
+        if (current == null ||
+            current.lostAt != null ||
+            baseline?.lostAt != null ||
+            effectivePrevStatus == AppConstants.statusLost) {
+          map['lostAt'] = FieldValue.delete();
+        }
+      } else if (cleanStatus == AppConstants.statusLost) {
+        if (effectivePrevStatus != AppConstants.statusLost) {
+          map['lostAt'] = FieldValue.serverTimestamp();
+        }
+        if (current == null ||
+            current.closedAt != null ||
+            baseline?.closedAt != null ||
+            effectivePrevStatus == AppConstants.statusClosed) {
+          map['closedAt'] = FieldValue.delete();
+        }
+      } else {
+        if (current == null ||
+            current.closedAt != null ||
+            baseline?.closedAt != null ||
+            effectivePrevStatus == AppConstants.statusClosed) {
+          map['closedAt'] = FieldValue.delete();
+        }
+        if (current == null ||
+            current.lostAt != null ||
+            baseline?.lostAt != null ||
+            effectivePrevStatus == AppConstants.statusLost) {
+          map['lostAt'] = FieldValue.delete();
+        }
+      }
+    }
+
     return map;
   }
 
@@ -605,6 +687,12 @@ class CustomerRepository {
           'nextFollowUpAt': Timestamp.fromDate(nextFollowUpAt),
         'followUpType': ?cleanFollowUpType,
         'followUpNote': ?cleanFollowUpNote,
+        if (contactedStatuses.contains(status))
+          'firstContactedAt': FieldValue.serverTimestamp(),
+        if (status == AppConstants.statusClosed)
+          'closedAt': FieldValue.serverTimestamp(),
+        if (status == AppConstants.statusLost)
+          'lostAt': FieldValue.serverTimestamp(),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       };
@@ -1512,23 +1600,39 @@ class CustomerRepository {
       throw const FormatException(AppConstants.msgTextTooLong);
     }
 
-    final customerSnap = await _customersCol.doc(customer.id).get();
-    if (!customerSnap.exists) {
-      throw const FormatException(AppConstants.msgCustomerNotFound);
-    }
-    final liveCustomer = Customer.fromFirestore(customerSnap);
+    final customerRef = _customersCol.doc(customer.id);
+    final shouldCheckFirstContact = confirmedContactActivityTypes.contains(type);
 
-    final actRef = _activitiesCol(liveCustomer.id).doc();
-    final activity = _makeActivity(
-      id: actRef.id,
-      companyId: liveCustomer.companyId,
-      customerId: liveCustomer.id,
-      type: type,
-      actorId: actorId,
-      actorName: actorName,
-      summary: cleanSummary,
-    );
-    await actRef.set(activity.toCreateMap());
+    await _firestore.runTransaction((transaction) async {
+      final customerSnap = await transaction.get(customerRef);
+      if (!customerSnap.exists) {
+        throw const FormatException(AppConstants.msgCustomerNotFound);
+      }
+      final liveCustomer = Customer.fromFirestore(customerSnap);
+
+      if (shouldCheckFirstContact &&
+          shouldStampFirstContactOnActivity(
+            liveCustomer: liveCustomer,
+            activityType: type,
+          )) {
+        transaction.update(customerRef, {
+          'firstContactedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      final actRef = _activitiesCol(liveCustomer.id).doc();
+      final activity = _makeActivity(
+        id: actRef.id,
+        companyId: liveCustomer.companyId,
+        customerId: liveCustomer.id,
+        type: type,
+        actorId: actorId,
+        actorName: actorName,
+        summary: cleanSummary,
+      );
+      transaction.set(actRef, activity.toCreateMap());
+    });
   }
 
   // ---------------------------------------------------------------------------
