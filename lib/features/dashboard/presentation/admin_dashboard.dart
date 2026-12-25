@@ -13,6 +13,8 @@ import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
 import '../../customers/presentation/widgets/customer_contact_actions.dart';
+import '../../customers/presentation/widgets/export_customers_dialog.dart';
+import '../../customers/presentation/widgets/import_customers_dialog.dart';
 import '../../customers/presentation/widgets/reassign_lead_dialog.dart';
 import '../../profile/presentation/profile_screen.dart';
 import '../../properties/data/property_repository.dart';
@@ -611,6 +613,26 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                 ),
               ],
             ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: const Text('تصدير'),
+                  onPressed: () {
+                    showDialog(
+                      context: context,
+                      builder: (_) => ExportCustomersDialog(
+                        customers: filtered,
+                        salesMap: salesMap,
+                        viewLabel: 'العملاء المؤرشفون',
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -948,6 +970,31 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                       });
                     },
                   ),
+                if (canReassign)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.upload_file_outlined, size: 18),
+                    label: const Text('استيراد'),
+                    onPressed: () {
+                      showDialog(
+                        context: context,
+                        builder: (_) => const ImportCustomersDialog(),
+                      );
+                    },
+                  ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: const Text('تصدير'),
+                  onPressed: () {
+                    showDialog(
+                      context: context,
+                      builder: (_) => ExportCustomersDialog(
+                        customers: filtered,
+                        salesMap: salesMap,
+                        viewLabel: 'العملاء النشطون',
+                      ),
+                    );
+                  },
+                ),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.person_add_alt_1, size: 18),
                   label: const Text('إضافة عميل جديد'),

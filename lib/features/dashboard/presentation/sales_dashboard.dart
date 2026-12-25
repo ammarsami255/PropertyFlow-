@@ -12,6 +12,7 @@ import '../../customers/domain/customer_model.dart';
 import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
 import '../../customers/presentation/widgets/customer_contact_actions.dart';
+import '../../customers/presentation/widgets/export_customers_dialog.dart';
 import '../../profile/presentation/profile_screen.dart';
 
 class SalesDashboard extends ConsumerStatefulWidget {
@@ -370,6 +371,16 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                 effectiveLeadSourceFilter != 'all' ||
                 effectiveFollowUpFilter != 'all';
 
+            final currentSalesLabel = currentUser == null
+                ? null
+                : (currentUser.name.trim().isNotEmpty
+                    ? currentUser.name.trim()
+                    : currentUser.email);
+            final currentSalesMap = <String, String>{
+              if (currentUser != null && currentSalesLabel != null)
+                currentUser.uid: currentSalesLabel,
+            };
+
             // Archived search
             final archiveQuery =
                 _archiveSearchController.text.trim().toLowerCase();
@@ -476,6 +487,8 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                           canRestore:
                               currentUser != null && currentUser.isActive,
                           currentUserId: currentUser?.uid,
+                          salesMap: currentSalesMap,
+                          defaultSalesLabel: currentSalesLabel,
                         ),
                       ] else ...[
                       // Header & Add Customer Button
@@ -491,15 +504,36 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
                                   fontWeight: FontWeight.bold,
                                 ),
                           ),
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.person_add, size: 18),
-                            label: const Text('إضافة عميل'),
-                            onPressed: () {
-                              showDialog(
-                                context: context,
-                                builder: (_) => const AddCustomerDialog(),
-                              );
-                            },
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              OutlinedButton.icon(
+                                icon: const Icon(Icons.download_outlined, size: 18),
+                                label: const Text('تصدير'),
+                                onPressed: () {
+                                  showDialog(
+                                    context: context,
+                                    builder: (_) => ExportCustomersDialog(
+                                      customers: filtered,
+                                      salesMap: currentSalesMap,
+                                      defaultSalesLabel: currentSalesLabel,
+                                      viewLabel: 'عملائي النشطون',
+                                    ),
+                                  );
+                                },
+                              ),
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.person_add, size: 18),
+                                label: const Text('إضافة عميل'),
+                                onPressed: () {
+                                  showDialog(
+                                    context: context,
+                                    builder: (_) => const AddCustomerDialog(),
+                                  );
+                                },
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -739,6 +773,8 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
     required List<Customer> filteredArchived,
     required bool canRestore,
     required String? currentUserId,
+    required Map<String, String> salesMap,
+    required String? defaultSalesLabel,
   }) {
     final currencyFormatter = NumberFormat('#,###');
     final dateFormatter = DateFormat('yyyy/MM/dd');
@@ -746,15 +782,39 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
           children: [
-            Icon(Icons.archive_outlined, color: Colors.brown.shade700),
-            const SizedBox(width: 8),
-            Text(
-              'الأرشيف (${filteredArchived.length})',
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.archive_outlined, color: Colors.brown.shade700),
+                const SizedBox(width: 8),
+                Text(
+                  'الأرشيف (${filteredArchived.length})',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                ),
+              ],
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.download_outlined, size: 18),
+              label: const Text('تصدير'),
+              onPressed: () {
+                showDialog(
+                  context: context,
+                  builder: (_) => ExportCustomersDialog(
+                    customers: filteredArchived,
+                    salesMap: salesMap,
+                    defaultSalesLabel: defaultSalesLabel,
+                    viewLabel: 'العملاء المؤرشفون',
                   ),
+                );
+              },
             ),
           ],
         ),
