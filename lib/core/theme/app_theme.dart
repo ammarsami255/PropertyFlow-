@@ -18,9 +18,64 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: ColorScheme.light(
         primary: primaryColor,
+        onPrimary: Colors.white,
+        primaryContainer: primaryColor.withValues(alpha: 0.14),
+        onPrimaryContainer: primaryColor,
         secondary: secondaryColor,
+        onSecondary: Colors.white,
+        secondaryContainer: primaryColor.withValues(alpha: 0.14),
+        onSecondaryContainer: primaryColor,
         surface: surfaceColor,
+        onSurface: textPrimary,
         error: Colors.red.shade600,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: Colors.white,
+        selectedColor: primaryColor.withValues(alpha: 0.14),
+        secondarySelectedColor: primaryColor.withValues(alpha: 0.14),
+        disabledColor: const Color(0xFFF1F5F9),
+        checkmarkColor: primaryColor,
+        deleteIconColor: textSecondary,
+        iconTheme: const IconThemeData(color: primaryColor, size: 18),
+        color: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return const Color(0xFFF1F5F9);
+          }
+          if (states.contains(WidgetState.selected)) {
+            return primaryColor.withValues(alpha: 0.14);
+          }
+          return Colors.white;
+        }),
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return const BorderSide(color: borderColor);
+          }
+          if (states.contains(WidgetState.selected)) {
+            return const BorderSide(color: primaryColor, width: 1.2);
+          }
+          return const BorderSide(color: borderColor);
+        }),
+        labelStyle: GoogleFonts.cairo(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: WidgetStateColor.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) {
+              return textSecondary;
+            }
+            if (states.contains(WidgetState.selected)) {
+              return primaryColor;
+            }
+            return textPrimary;
+          }),
+        ),
+        secondaryLabelStyle: GoogleFonts.cairo(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: primaryColor,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
       ),
       scaffoldBackgroundColor: backgroundColor,
       textTheme: baseTextTheme.copyWith(
