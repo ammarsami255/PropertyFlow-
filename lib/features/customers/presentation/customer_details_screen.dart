@@ -7,6 +7,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/shared_integration_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/responsive_utils.dart';
+import '../../../core/widgets/whatsapp_logo_icon.dart';
 import '../../auth/data/auth_repository.dart';
 import '../../properties/data/shared_property_repository.dart';
 import '../../properties/domain/shared_unit_model.dart';
@@ -1062,15 +1063,18 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            hasSource
-                ? AppConstants.leadSourceIcon(source)
-                : Icons.campaign_outlined,
-            size: 20,
-            color: hasSource
-                ? AppConstants.leadSourceColor(source)
-                : AppTheme.primaryColor,
-          ),
+          if (hasSource && source == AppConstants.leadSourceWhatsapp)
+            const WhatsappLogoIcon(size: 20)
+          else
+            Icon(
+              hasSource
+                  ? AppConstants.leadSourceIcon(source)
+                  : Icons.campaign_outlined,
+              size: 20,
+              color: hasSource
+                  ? AppConstants.leadSourceColor(source)
+                  : AppTheme.primaryColor,
+            ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

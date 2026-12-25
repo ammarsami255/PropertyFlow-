@@ -6,6 +6,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/whatsapp_logo_icon.dart';
 import '../../customers/domain/customer_model.dart';
 import '../domain/team_analytics_models.dart';
 import '../domain/team_analytics_service.dart';
@@ -868,15 +869,18 @@ class _TeamAnalyticsScreenState extends State<TeamAnalyticsScreen> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    item.key == LeadSourceMetric.unspecifiedKey
-                        ? Icons.help_outline
-                        : AppConstants.leadSourceIcon(item.key),
-                    size: 16,
-                    color: item.key == LeadSourceMetric.unspecifiedKey
-                        ? Colors.blueGrey
-                        : AppConstants.leadSourceColor(item.key),
-                  ),
+                  if (item.key == AppConstants.leadSourceWhatsapp)
+                    const WhatsappLogoIcon(size: 16)
+                  else
+                    Icon(
+                      item.key == LeadSourceMetric.unspecifiedKey
+                          ? Icons.help_outline
+                          : AppConstants.leadSourceIcon(item.key),
+                      size: 16,
+                      color: item.key == LeadSourceMetric.unspecifiedKey
+                          ? Colors.blueGrey
+                          : AppConstants.leadSourceColor(item.key),
+                    ),
                   const SizedBox(width: 6),
                   Text(
                     item.label,

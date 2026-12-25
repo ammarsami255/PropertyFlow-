@@ -7,6 +7,7 @@ import '../../../../core/constants/app_constants.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/phone_utils.dart';
 import '../../../../core/utils/responsive_utils.dart';
+import '../../../../core/widgets/whatsapp_logo_icon.dart';
 import '../../../auth/data/auth_repository.dart';
 import '../../data/customer_repository.dart';
 import '../../domain/customer_model.dart';
@@ -310,7 +311,7 @@ class _CustomerContactActionsState
           onPressed: hasValidPhone ? _handleCall : null,
         ),
         IconButton(
-          icon: const Icon(Icons.chat_outlined, size: 18),
+          icon: WhatsappLogoIcon(size: 18, disabled: !hasValidPhone),
           tooltip: hasValidPhone ? 'واتساب' : disabledTooltip,
           color: Colors.green.shade700,
           disabledColor: Colors.grey.shade400,
@@ -355,7 +356,7 @@ class _CustomerContactActionsState
 
     final whatsappButton = OutlinedButton.icon(
       onPressed: hasValidPhone ? _handleWhatsApp : null,
-      icon: const Icon(Icons.chat_outlined, size: 17),
+      icon: WhatsappLogoIcon(size: 17, disabled: !hasValidPhone),
       label: const Text('واتساب'),
       style: OutlinedButton.styleFrom(
         foregroundColor: Colors.green.shade700,
@@ -579,12 +580,12 @@ class _ContactOutcomeDialogState
                   children: [
                     Row(
                       children: [
-                        Icon(
-                          isCall ? Icons.phone_outlined : Icons.chat_outlined,
-                          color: isCall
-                              ? AppTheme.primaryColor
-                              : Colors.green.shade700,
-                        ),
+                        isCall
+                            ? const Icon(
+                                Icons.phone_outlined,
+                                color: AppTheme.primaryColor,
+                              )
+                            : const WhatsappLogoIcon(size: 22),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(

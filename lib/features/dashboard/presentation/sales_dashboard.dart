@@ -5,6 +5,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/responsive_utils.dart';
+import '../../../core/widgets/whatsapp_logo_icon.dart';
 import '../../auth/data/auth_repository.dart';
 import '../../auth/presentation/login_screen.dart';
 import '../../customers/data/customer_repository.dart';
@@ -1235,6 +1236,9 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
           label: AppConstants.leadSourceLabel(src),
           color: AppConstants.leadSourceColor(src),
           icon: AppConstants.leadSourceIcon(src),
+          iconWidget: src == AppConstants.leadSourceWhatsapp
+              ? const WhatsappLogoIcon(size: 13)
+              : null,
         ),
       );
     }
@@ -1294,6 +1298,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
     required String label,
     required Color color,
     required IconData icon,
+    Widget? iconWidget,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1305,7 +1310,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 13, color: color),
+          iconWidget ?? Icon(icon, size: 13, color: color),
           const SizedBox(width: 4),
           Flexible(
             child: Text(

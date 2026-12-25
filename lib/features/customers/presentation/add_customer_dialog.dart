@@ -7,6 +7,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/phone_utils.dart';
 import '../../../core/utils/responsive_utils.dart';
+import '../../../core/widgets/whatsapp_logo_icon.dart';
 import '../../auth/data/auth_repository.dart';
 import '../../auth/domain/user_model.dart';
 import '../../properties/data/property_repository.dart';
@@ -891,11 +892,14 @@ class _AddCustomerDialogState extends ConsumerState<AddCustomerDialog> {
               value: src,
               child: Row(
                 children: [
-                  Icon(
-                    AppConstants.leadSourceIcon(src),
-                    size: 17,
-                    color: AppConstants.leadSourceColor(src),
-                  ),
+                  if (src == AppConstants.leadSourceWhatsapp)
+                    const WhatsappLogoIcon(size: 17)
+                  else
+                    Icon(
+                      AppConstants.leadSourceIcon(src),
+                      size: 17,
+                      color: AppConstants.leadSourceColor(src),
+                    ),
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
