@@ -13,6 +13,7 @@ import '../../customers/presentation/add_customer_dialog.dart';
 import '../../customers/presentation/customer_details_screen.dart';
 import '../../customers/presentation/widgets/customer_contact_actions.dart';
 import '../../customers/presentation/widgets/export_customers_dialog.dart';
+import '../../notifications/presentation/widgets/notification_bell_button.dart';
 import '../../profile/presentation/profile_screen.dart';
 
 class SalesDashboard extends ConsumerStatefulWidget {
@@ -289,6 +290,7 @@ class _SalesDashboardState extends ConsumerState<SalesDashboard> {
             ],
           ),
           actions: [
+            const NotificationBellButton(),
             if (context.isMobile)
               IconButton(
                 icon: const Icon(Icons.account_circle_outlined),

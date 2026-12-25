@@ -13,6 +13,8 @@ import 'package:propertflow/features/customers/presentation/customer_details_scr
 import 'package:propertflow/features/dashboard/presentation/admin_dashboard.dart';
 import 'package:propertflow/features/dashboard/presentation/fresh_leads_screen.dart';
 import 'package:propertflow/features/dashboard/presentation/sales_dashboard.dart';
+import 'package:propertflow/features/notifications/data/notification_repository.dart';
+import 'package:propertflow/features/notifications/domain/app_notification_model.dart';
 import 'package:propertflow/features/properties/data/property_repository.dart';
 import 'package:propertflow/features/properties/data/shared_property_repository.dart';
 import 'package:propertflow/features/properties/domain/property_models.dart';
@@ -536,6 +538,7 @@ void main() {
               adminSalesListProvider.overrideWith((ref) => Stream.value([sales1])),
               projectsProvider.overrideWith((ref) => Stream.value(const <Project>[])),
               customerRepositoryProvider.overrideWithValue(repo),
+              rawNotificationsProvider.overrideWith((ref) => Stream.value(const <AppNotification>[])),
             ],
             child: const MaterialApp(home: AdminDashboard()),
           ),
@@ -571,6 +574,7 @@ void main() {
               currentUserProfileProvider.overrideWith((ref) => Stream.value(sales1)),
               salesCustomersProvider.overrideWith((ref) => Stream.value([activeFresh, archivedLead])),
               customerRepositoryProvider.overrideWithValue(repo),
+              rawNotificationsProvider.overrideWith((ref) => Stream.value(const <AppNotification>[])),
             ],
             child: const MaterialApp(home: SalesDashboard()),
           ),

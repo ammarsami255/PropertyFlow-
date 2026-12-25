@@ -16,12 +16,17 @@ import 'widgets/follow_up_dialog.dart';
 import 'widgets/reassign_lead_dialog.dart';
 
 class CustomerDetailsScreen extends ConsumerStatefulWidget {
-  final Customer customer;
+  final Customer? customer;
+  final String? customerId;
 
   const CustomerDetailsScreen({
     super.key,
-    required this.customer,
-  });
+    this.customer,
+    this.customerId,
+  }) : assert(
+          customer != null || (customerId != null && customerId != ''),
+          'Either customer or a non-empty customerId must be provided.',
+        );
 
   @override
   ConsumerState<CustomerDetailsScreen> createState() =>
@@ -34,6 +39,9 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
 
   String? _resolvedForSalesId;
   String? _salesName;
+
+  String get _effectiveCustomerId =>
+      widget.customer?.id ?? widget.customerId ?? '';
 
   void _ensureSalesNameLoaded(String salesId) {
     if (_resolvedForSalesId == salesId) return;
@@ -398,8 +406,9 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
       );
     }
 
-    // [SEC-09] & [SEC-17]: Watch live customer document instead of stale widget.customer
-    final customerAsync = ref.watch(customerByIdProvider(widget.customer.id));
+    // [SEC-09] & [SEC-17]: Watch live customer document by ID
+    final customerAsync =
+        ref.watch(customerByIdProvider(_effectiveCustomerId));
 
     return customerAsync.when(
       loading: () => Directionality(
@@ -456,7 +465,7 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                         ),
                         ElevatedButton.icon(
                           onPressed: () => ref.invalidate(
-                            customerByIdProvider(widget.customer.id),
+                            customerByIdProvider(_effectiveCustomerId),
                           ),
                           icon: const Icon(Icons.refresh, size: 18),
                           label: const Text('إعادة المحاولة'),

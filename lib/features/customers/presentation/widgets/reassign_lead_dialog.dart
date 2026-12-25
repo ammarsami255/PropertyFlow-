@@ -656,6 +656,14 @@ class _ReassignLeadDialogState extends ConsumerState<ReassignLeadDialog> {
             text: _mapError(result.lastError!),
           ),
         ],
+        if (result.notificationFailureCount > 0) ...[
+          const SizedBox(height: 14),
+          _buildBanner(
+            color: Colors.orange.shade800,
+            icon: Icons.notifications_off_outlined,
+            text: AppConstants.msgReassignNotificationFailed,
+          ),
+        ],
         const SizedBox(height: 22),
         Align(
           alignment: isMobile ? Alignment.center : Alignment.centerLeft,

@@ -10,6 +10,7 @@ class AppConstants {
   static const String colActivities = 'activities';
   static const String colPhoneRegistry = 'phone_registry';
   static const String colCompanyRegistry = 'company_registry';
+  static const String colNotifications = 'notifications';
 
   // Limits & Validation Caps
   // [SEC-08]: Stay safely under Firestore Security Rules' 20-call uncached
@@ -24,6 +25,8 @@ class AppConstants {
   static const int maxActivitySummaryLength = 500;
   static const int maxActivityMetaValueLength = 200;
   static const int maxActorNameLength = 120;
+  static const int maxNotificationTitleLength = 120;
+  static const int maxNotificationBodyLength = 400;
   static const double maxCustomerPrice = 1000000000000.0;
 
   // Currency
@@ -550,4 +553,69 @@ class AppConstants {
       'لا يمكن تعديل بيانات عميل مؤرشف، قم باسترجاعه أولاً';
   static const String msgArchivePermissionDenied =
       'ليست لديك صلاحية لأرشفة أو استرجاع هذا العميل';
+
+  // Feature 4: In-app Notification Types
+  static const String notifReassigned = 'reassigned';
+  static const String notifFollowUpApproaching = 'follow_up_approaching';
+  static const String notifFollowUpOverdue = 'follow_up_overdue';
+
+  static const List<String> allNotificationTypes = [
+    notifReassigned,
+    notifFollowUpApproaching,
+    notifFollowUpOverdue,
+  ];
+
+  static String notificationTypeLabel(String type) {
+    switch (type) {
+      case notifReassigned:
+        return 'نقل عميل';
+      case notifFollowUpApproaching:
+        return 'متابعة قادمة';
+      case notifFollowUpOverdue:
+        return 'متابعة متأخرة';
+      default:
+        return type;
+    }
+  }
+
+  static Color notificationTypeColor(String type) {
+    switch (type) {
+      case notifReassigned:
+        return Colors.deepPurple;
+      case notifFollowUpApproaching:
+        return Colors.orange.shade800;
+      case notifFollowUpOverdue:
+        return Colors.red.shade700;
+      default:
+        return Colors.grey;
+    }
+  }
+
+  static IconData notificationTypeIcon(String type) {
+    switch (type) {
+      case notifReassigned:
+        return Icons.swap_horiz;
+      case notifFollowUpApproaching:
+        return Icons.schedule;
+      case notifFollowUpOverdue:
+        return Icons.warning_amber_rounded;
+      default:
+        return Icons.notifications_outlined;
+    }
+  }
+
+  // Feature 4 Arabic Messages (Notifications)
+  static const String msgNotificationsTitle = 'الإشعارات';
+  static const String msgNoNotifications = 'لا توجد إشعارات حالياً';
+  static const String msgNoUnreadNotifications = 'لا توجد إشعارات غير مقروءة';
+  static const String msgNoFilteredNotifications =
+      'لا توجد إشعارات مطابقة للتصفية';
+  static const String msgMarkAllRead = 'تحديد الكل كمقروء';
+  static const String msgMarkAsRead = 'تحديد كمقروء';
+  static const String msgDismissNotification = 'إخفاء الإشعار';
+  static const String msgAllMarkedRead = 'تم تحديد جميع الإشعارات كمقروءة';
+  static const String msgNotificationActionFailed =
+      'تعذر تحديث الإشعار، حاول مرة أخرى';
+  static const String msgReassignNotificationFailed =
+      'تم نقل العملاء بنجاح، لكن تعذر إرسال بعض الإشعارات';
 }

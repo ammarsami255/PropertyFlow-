@@ -16,6 +16,8 @@ import 'package:propertflow/features/customers/presentation/widgets/export_custo
 import 'package:propertflow/features/customers/presentation/widgets/import_customers_dialog.dart';
 import 'package:propertflow/features/dashboard/presentation/admin_dashboard.dart';
 import 'package:propertflow/features/dashboard/presentation/sales_dashboard.dart';
+import 'package:propertflow/features/notifications/data/notification_repository.dart';
+import 'package:propertflow/features/notifications/domain/app_notification_model.dart';
 import 'package:propertflow/features/properties/data/property_repository.dart';
 import 'package:propertflow/features/properties/data/shared_property_repository.dart';
 import 'package:propertflow/features/properties/domain/property_models.dart';
@@ -748,6 +750,7 @@ void main() {
             allUnitsProvider.overrideWith((ref) => Stream.value(localUnits)),
             sharedUnitsStreamProvider.overrideWith((ref) => Stream.value(sharedUnits)),
             customerRepositoryProvider.overrideWithValue(_FakeCustomerRepository()),
+            rawNotificationsProvider.overrideWith((ref) => Stream.value(const <AppNotification>[])),
           ],
           child: const MaterialApp(home: AdminDashboard()),
         ),
@@ -766,6 +769,7 @@ void main() {
           overrides: [
             currentUserProfileProvider.overrideWith((ref) => Stream.value(sales1)),
             salesCustomersProvider.overrideWith((ref) => Stream.value(sampleCustomers)),
+            rawNotificationsProvider.overrideWith((ref) => Stream.value(const <AppNotification>[])),
           ],
           child: const MaterialApp(home: SalesDashboard()),
         ),

@@ -5,6 +5,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/phone_utils.dart';
 import '../../auth/data/auth_repository.dart';
 import '../../auth/domain/user_model.dart';
+import '../../notifications/data/notification_repository.dart';
 import '../domain/customer_activity_model.dart';
 import '../domain/customer_model.dart';
 
@@ -22,6 +23,7 @@ class BulkReassignResult {
   final Object? lastError;
   final int skippedAlreadyOwnedCount;
   final int registrySkippedInvalidPhoneCount;
+  final int notificationFailureCount;
 
   const BulkReassignResult({
     required this.succeededCount,
@@ -29,6 +31,7 @@ class BulkReassignResult {
     this.lastError,
     this.skippedAlreadyOwnedCount = 0,
     this.registrySkippedInvalidPhoneCount = 0,
+    this.notificationFailureCount = 0,
   });
 
   bool get isFullSuccess => failedCustomerIds.isEmpty && lastError == null;
@@ -38,9 +41,13 @@ class BulkReassignResult {
 
 class CustomerRepository {
   final FirebaseFirestore _firestore;
+  final NotificationRepository? _notificationRepository;
 
-  CustomerRepository({FirebaseFirestore? firestore})
-      : _firestore = firestore ?? FirebaseFirestore.instance;
+  CustomerRepository({
+    FirebaseFirestore? firestore,
+    NotificationRepository? notificationRepository,
+  })  : _firestore = firestore ?? FirebaseFirestore.instance,
+        _notificationRepository = notificationRepository;
 
   CollectionReference<Map<String, dynamic>> get _customersCol =>
       _firestore.collection(AppConstants.colCustomers);
@@ -1567,7 +1574,18 @@ class CustomerRepository {
     final targetUserRef = _usersCol.doc(trimmedTargetId);
     final customerRef = _customersCol.doc(customer.id);
 
+    String? notifCompanyId;
+    String? notifCustomerId;
+    String? notifCustomerName;
+    int? notifUpdatedAtMs;
+
     await _firestore.runTransaction((transaction) async {
+      // Reset on retry attempts ([SEC-16]).
+      notifCompanyId = null;
+      notifCustomerId = null;
+      notifCustomerName = null;
+      notifUpdatedAtMs = null;
+
       // 1. Verify target user exists, is active, and matches company
       final targetSnap = await transaction.get(targetUserRef);
       if (!targetSnap.exists) {
@@ -1588,6 +1606,11 @@ class CustomerRepository {
       if (current.salesId == trimmedTargetId) {
         throw const FormatException(AppConstants.msgSameSalesOwner);
       }
+
+      notifCompanyId = current.companyId;
+      notifCustomerId = current.id;
+      notifCustomerName = current.name;
+      notifUpdatedAtMs = current.updatedAt.millisecondsSinceEpoch;
 
       // 3. Best-effort old owner display name
       AppUser? oldUser;
@@ -1651,6 +1674,27 @@ class CustomerRepository {
         ).toCreateMap(),
       );
     });
+
+    // Best-effort deterministic notification after commit (skip self-reassign).
+    if (_notificationRepository != null &&
+        trimmedTargetId != actorId.trim() &&
+        notifCompanyId != null &&
+        notifCustomerId != null &&
+        notifUpdatedAtMs != null) {
+      try {
+        await _notificationRepository.createReassignedNotification(
+          companyId: notifCompanyId!,
+          recipientId: trimmedTargetId,
+          customerId: notifCustomerId!,
+          customerName: notifCustomerName ?? '',
+          updatedAtMs: notifUpdatedAtMs!,
+          actorName: _cleanActorName(actorName),
+          note: cleanNote,
+        );
+      } catch (_) {
+        // Non-fatal: reassignment transaction already committed.
+      }
+    }
   }
 
   /// Bulk reassigns leads in chunks of [AppConstants.maxBulkReassignBatchSize]
@@ -1751,6 +1795,7 @@ class CustomerRepository {
 
     // Chunk into safe batches of AppConstants.maxBulkReassignBatchSize (8)
     final chunks = chunkList(eligible, AppConstants.maxBulkReassignBatchSize);
+    final reassignedPayloads = <ReassignedNotificationPayload>[];
     for (var chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
       final chunk = chunks[chunkIndex];
       try {
@@ -1826,6 +1871,22 @@ class CustomerRepository {
         await batch.commit();
         succeededCount += chunk.length;
         registrySkippedInvalidPhoneCount += chunkRegistrySkipped;
+        if (trimmedTargetId != actorId.trim()) {
+          final cleanedActor = _cleanActorName(actorName);
+          for (final c in chunk) {
+            reassignedPayloads.add(
+              ReassignedNotificationPayload(
+                companyId: c.companyId,
+                recipientId: trimmedTargetId,
+                customerId: c.id,
+                customerName: c.name,
+                updatedAtMs: c.updatedAt.millisecondsSinceEpoch,
+                actorName: cleanedActor,
+                note: cleanNote,
+              ),
+            );
+          }
+        }
       } catch (e) {
         lastError = e;
         failedCustomerIds.addAll(chunk.map((c) => c.id));
@@ -1839,12 +1900,27 @@ class CustomerRepository {
       }
     }
 
+    // Best-effort separate chunked batch for reassigned notifications so we
+    // never consume the 20-lookup rules cap of the reassign batches.
+    var notificationFailureCount = 0;
+    if (_notificationRepository != null && reassignedPayloads.isNotEmpty) {
+      try {
+        notificationFailureCount =
+            await _notificationRepository.createReassignedNotificationsBulk(
+          items: reassignedPayloads,
+        );
+      } catch (_) {
+        notificationFailureCount = reassignedPayloads.length;
+      }
+    }
+
     return BulkReassignResult(
       succeededCount: succeededCount,
       failedCustomerIds: failedCustomerIds,
       lastError: lastError,
       skippedAlreadyOwnedCount: skippedAlreadyOwnedCount,
       registrySkippedInvalidPhoneCount: registrySkippedInvalidPhoneCount,
+      notificationFailureCount: notificationFailureCount,
     );
   }
 
@@ -1867,7 +1943,9 @@ class CustomerRepository {
 }
 
 final customerRepositoryProvider = Provider<CustomerRepository>((ref) {
-  return CustomerRepository();
+  return CustomerRepository(
+    notificationRepository: ref.watch(notificationRepositoryProvider),
+  );
 });
 
 /// Riverpod stream provider for Sales customers

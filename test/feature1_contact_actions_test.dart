@@ -15,6 +15,8 @@ import 'package:propertflow/features/customers/presentation/widgets/customer_con
 import 'package:propertflow/features/dashboard/presentation/admin_dashboard.dart';
 import 'package:propertflow/features/dashboard/presentation/fresh_leads_screen.dart';
 import 'package:propertflow/features/dashboard/presentation/sales_dashboard.dart';
+import 'package:propertflow/features/notifications/data/notification_repository.dart';
+import 'package:propertflow/features/notifications/domain/app_notification_model.dart';
 import 'package:propertflow/features/properties/data/property_repository.dart';
 import 'package:propertflow/features/properties/domain/property_models.dart';
 
@@ -590,6 +592,8 @@ void main() {
                   .overrideWith((ref) => Stream.value([sales])),
               projectsProvider
                   .overrideWith((ref) => Stream.value(const <Project>[])),
+              rawNotificationsProvider
+                  .overrideWith((ref) => Stream.value(const <AppNotification>[])),
             ],
             child: const MaterialApp(home: AdminDashboard()),
           ),
@@ -628,6 +632,8 @@ void main() {
                   .overrideWith((ref) => Stream.value(sales)),
               salesCustomersProvider
                   .overrideWith((ref) => Stream.value([customer])),
+              rawNotificationsProvider
+                  .overrideWith((ref) => Stream.value(const <AppNotification>[])),
             ],
             child: const MaterialApp(home: SalesDashboard()),
           ),

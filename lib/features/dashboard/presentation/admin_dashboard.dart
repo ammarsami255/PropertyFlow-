@@ -16,6 +16,7 @@ import '../../customers/presentation/widgets/customer_contact_actions.dart';
 import '../../customers/presentation/widgets/export_customers_dialog.dart';
 import '../../customers/presentation/widgets/import_customers_dialog.dart';
 import '../../customers/presentation/widgets/reassign_lead_dialog.dart';
+import '../../notifications/presentation/widgets/notification_bell_button.dart';
 import '../../profile/presentation/profile_screen.dart';
 import '../../properties/data/property_repository.dart';
 import '../../properties/presentation/properties_screen.dart';
@@ -337,6 +338,7 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
             ],
           ),
           actions: [
+            const NotificationBellButton(),
             if (context.isMobile)
               IconButton(
                 icon: const Icon(Icons.account_circle_outlined),
